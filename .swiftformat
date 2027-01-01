@@ -1,0 +1,10 @@
+--swiftversion 6.2
+--maxwidth 125
+--exclude build,**/.build,Vendor
+
+# Short bodies stay on one line. These rules would put every one of them on three.
+--disable wrapIfStatementBodies,wrapIfExpressionBodies,wrapPropertyBodies,wrapFunctionBodies,wrapLoopBodies
+--disable wrapMultilineStatementBraces,blankLinesBetweenScopes
+# Comments are broken where they read well, which a tool cannot know.
+--disable wrapSingleLineComments
+--disable trailingCommas,swiftTestingTestCaseNames,noForceUnwrapInTests

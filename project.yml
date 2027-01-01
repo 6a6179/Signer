@@ -1,0 +1,197 @@
+name: Signer
+options:
+  minimumXcodeGenVersion: 2.49.0
+  xcodeVersion: "27.3"
+  bundleIdPrefix: cat.string
+  deploymentTarget: { iOS: "26.0" }
+  developmentLanguage: en
+  defaultConfig: Release
+  createIntermediateGroups: true
+  useBaseInternationalization: false
+
+configs: { Debug: debug, Release: release }
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    MARKETING_VERSION: "0.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SIGNER_GIT_SHA: dev
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+    # Device builds are unsigned on purpose: whoever installs the app signs it with their own certificate.
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: ""
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGN_ENTITLEMENTS: ""
+    PROVISIONING_PROFILE_SPECIFIER: ""
+    "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES
+    "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+  configs:
+    Release: { SWIFT_COMPILATION_MODE: wholemodule }
+
+packages:
+  SignerKit: { path: Packages/SignerKit }
+
+targets:
+  Signer:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - { path: LICENSE, buildPhase: resources }
+      - { path: THIRD_PARTY_NOTICES.md, buildPhase: resources }
+    dependencies:
+      - package: SignerKit
+        products: [SignerArchive, SignerCore, SignerInstall, SignerLibrary, SignerMachO, SignerPipeline, SignerRepos, SignerTweaks]
+      # Signer uses neither of them. It puts copies into the apps it signs.
+      - { target: Hooks, link: false, embed: true, codeSign: false, copy: { destination: resources, subpath: Runtime } }
+      - { target: Compat, link: false, embed: true, codeSign: false, copy: { destination: resources, subpath: Runtime } }
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Signer
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SignerGitSHA: $(SIGNER_GIT_SHA)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIRequiredDeviceCapabilities: [arm64]
+        # Silence is played while iOS downloads a signed app from us, so that we do not get suspended halfway through.
+        UIBackgroundModes: [audio]
+        ITSAppUsesNonExemptEncryption: false
+        # Signing goes on when somebody leaves the app. iOS insists on the bundle ID in front.
+        BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).job.*]
+        # signer://source?url=https://… offers to add a repo.
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes: [signer]
+        # Files are read where they are and copied by the app, which costs no space on the same disk.
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: iOS App
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.apple.itunes.ipa, com.opa334.trollstore.tipa]
+          - CFBundleTypeName: Certificate
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.rsa.pkcs-12, com.apple.mobileprovision]
+          - CFBundleTypeName: Tweak
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [org.debian.deb-archive, com.apple.mach-o-dylib]
+        # iOS has no public type for these files, so the app brings the identifiers everyone else uses.
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.apple.itunes.ipa
+            UTTypeDescription: iOS App
+            UTTypeConformsTo: [public.data, public.archive]
+            UTTypeTagSpecification: { public.filename-extension: [ipa] }
+          - UTTypeIdentifier: com.opa334.trollstore.tipa
+            UTTypeDescription: iOS App
+            UTTypeConformsTo: [public.data, public.archive]
+            UTTypeTagSpecification: { public.filename-extension: [tipa] }
+          - UTTypeIdentifier: org.debian.deb-archive
+            UTTypeDescription: Tweak
+            UTTypeConformsTo: [public.data, public.archive]
+            UTTypeTagSpecification: { public.filename-extension: [deb] }
+    settings:
+      base:
+        PRODUCT_NAME: Signer
+        PRODUCT_BUNDLE_IDENTIFIER: cat.string.signer
+
+  # What goes into apps that get tweaks: the loader, and the functions that tweaks expect from a jailbreak.
+  Hooks:
+    templates: [Runtime]
+    sources: [ { path: Runtime/SignerRuntime.m } ]
+    dependencies:
+      - { sdk: UIKit.framework }
+      # Lies next to it when an app needs both, and gets loaded along with it.
+      - { target: Compat, weak: true, embed: false }
+  # What goes into apps that would crash over something their new signature does not allow.
+  Compat:
+    templates: [Runtime]
+    sources: [ { path: Runtime/SignerCompat.m } ]
+    dependencies: [ { sdk: Security.framework } ]
+
+  # The app the phone tests install. It loses a lot by being signed again, and says how it copes.
+  Probe:
+    type: application
+    platform: iOS
+    sources: [ { path: Probe, excludes: [Tweak, Widget] } ]
+    dependencies: [ { target: ProbeWidget } ]
+    info:
+      path: Probe/Info.plist
+      properties:
+        CFBundleDisplayName: Probe
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SignerGitSHA: $(SIGNER_GIT_SHA)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIRequiredDeviceCapabilities: [arm64]
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_NAME: Probe
+        PRODUCT_BUNDLE_IDENTIFIER: cat.string.signer.probe
+
+  ProbeWidget:
+    type: app-extension
+    platform: iOS
+    sources: [ { path: Probe/Widget } ]
+    info:
+      path: Probe/Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Probe
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+    settings:
+      base:
+        PRODUCT_NAME: ProbeWidget
+        PRODUCT_BUNDLE_IDENTIFIER: cat.string.signer.probe.widget
+
+targetTemplates:
+  Runtime:
+    type: library.dynamic
+    platform: iOS
+    # Older than what Signer needs, because signed apps can be passed on to other devices.
+    deploymentTarget: "16.0"
+    dependencies: [ { sdk: Foundation.framework } ]
+    settings:
+      base:
+        PRODUCT_NAME: ${target_name}
+        EXECUTABLE_PREFIX: ""
+        LD_DYLIB_INSTALL_NAME: "@loader_path/${target_name}.dylib"
+        CLANG_ENABLE_OBJC_ARC: YES
+        GCC_SYMBOLS_PRIVATE_EXTERN: YES
+        GCC_TREAT_WARNINGS_AS_ERRORS: YES
+        SKIP_INSTALL: YES
+
+schemes:
+  Signer:
+    build: { targets: { Signer: all } }
+    run: { config: Debug }
+    archive: { config: Release }
+  Probe:
+    build: { targets: { Probe: all, Hooks: all } }
+    run: { config: Debug }
+    archive: { config: Release }
