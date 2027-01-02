@@ -119,6 +119,21 @@ public struct ProvisioningProfile: Sendable, Equatable {
             .map { EntitlementPlan.matches(identifier, $0) } ?? false
     }
 
+    /// Whether it is for one single app ID. That does not keep anybody from signing any number of apps with it: iOS wants
+    /// the `application-identifier` in a signature to be one that the profile allows, and does not ask for a bundle ID that
+    /// says the same. So all of them get the one in the profile and keep their bundle IDs. Feather does that as well.
+    public var isForOneApp: Bool { !bundleIDPattern.isEmpty && !isWildcard }
+
+    /// Whether an app with this bundle ID can be signed with it.
+    public func signs(_ bundleID: String) -> Bool { isForOneApp || covers(bundleID) }
+
+    /// The `application-identifier` of an app with this bundle ID.
+    public func identifier(for bundleID: String) -> String {
+        let named = "\(identifierPrefix).\(bundleID)"
+        return isForOneApp ? entitlements[EntitlementPlan.Key.identifier]?.stringValue ?? named : named
+    }
+
+    /// Whether the bundle ID is one of those that it names.
     public func covers(_ bundleID: String) -> Bool {
         let pattern = bundleIDPattern
         guard pattern.hasSuffix("*") else { return pattern == bundleID }

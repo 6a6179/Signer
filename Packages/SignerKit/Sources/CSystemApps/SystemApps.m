@@ -1,5 +1,6 @@
 #import "SystemApps.h"
 
+#import <CoreServices/CoreServices.h>
 #import <TargetConditionals.h>
 #import <objc/message.h>
 
@@ -59,6 +60,17 @@ NSDictionary<NSString *, id> *SystemAppsRecord(NSString *bundleID) {
     }
 }
 
+BOOL SystemAppsDeclareType(NSString *identifier) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    // The new way to ask may remember an earlier no. This one goes to the system every time.
+    CFDictionaryRef declaration = UTTypeCopyDeclaration((__bridge CFStringRef)identifier);
+#pragma clang diagnostic pop
+    if (declaration == NULL) return NO;
+    CFRelease(declaration);
+    return YES;
+}
+
 BOOL SystemAppsOpen(NSString *bundleID) {
     @try {
         id workspace = SharedWorkspace();
@@ -88,6 +100,7 @@ BOOL SystemAppsGoHome(void) {
 
 NSProgress *SystemAppsInstallProgress(NSString *bundleID) { return nil; }
 NSDictionary<NSString *, id> *SystemAppsRecord(NSString *bundleID) { return nil; }
+BOOL SystemAppsDeclareType(NSString *identifier) { return NO; }
 BOOL SystemAppsOpen(NSString *bundleID) { return NO; }
 BOOL SystemAppsGoHome(void) { return NO; }
 

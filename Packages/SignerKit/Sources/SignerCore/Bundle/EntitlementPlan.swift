@@ -23,7 +23,7 @@ public struct EntitlementPlan: Sendable, Equatable {
         let replaced = signer.flatMap { $0.isReplaced(by: mainBundleID, with: profile) ? $0 : nil }
         var granted: [String: PropertyList] = [
             Key.identifier: .string(
-                bundleID == mainBundleID ? replaced?.identifier ?? prefix + bundleID : prefix + bundleID
+                (bundleID == mainBundleID ? replaced?.identifier : nil) ?? profile.identifier(for: bundleID)
             ),
             Key.team: .string(profile.teamID),
         ]
@@ -34,8 +34,13 @@ public struct EntitlementPlan: Sendable, Equatable {
         // The first group is where everything goes that does not name one. Sharing the app's own between all parts
         // keeps an extension logged in when the app is.
         var groups = [prefix + mainBundleID], seen = Set(groups)
+        // Some signers copy the star out of the profile. In a signature it stands for itself, so that is one group for all
+        // of their apps, where each can read and delete what the others have. Nobody gets into that one here.
+        let named = old.filter { !$0.hasSuffix("*") }
+        // An app can also be called that.
+        if groups[0].hasSuffix("*"), replaced == nil { groups = [] }
         // What the signer has in the keychain is in one of its groups, so a new version of it needs them all.
-        for group in old + (replaced?.keychainGroups ?? []) {
+        for group in named + (replaced?.keychainGroups ?? []) {
             // A few groups are Apple's and the same for everyone.
             let renamed = allowed.contains(group) ? group : prefix + Self.withoutPrefix(group)
             if seen.insert(renamed).inserted { groups.append(renamed) }
@@ -79,7 +84,7 @@ public struct EntitlementPlan: Sendable, Equatable {
     /// developer who signed it before.
     public var oldKeychainPrefixes: Set<String> {
         let new = Set(keychainGroups)
-        return Set(oldKeychainGroups.filter { !new.contains($0) }.compactMap { group in
+        return Set(oldKeychainGroups.filter { !new.contains($0) && !$0.hasSuffix("*") }.compactMap { group in
             let name = Self.withoutPrefix(group)
             return name == group ? nil : String(group.dropLast(name.count))
         })

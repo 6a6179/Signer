@@ -2,7 +2,9 @@
 
 Signs iOS apps on the iPhone or iPad itself, with your own certificate, and installs them without a computer.
 
-**There is no release yet.** Installing apps and loading tweaks still have to prove themselves on real devices.
+**[Get the newest version](https://github.com/6a6179/Signer/releases/latest).** The IPA is not signed, so install it once with
+your certificate the way you install other apps. From then on, Signer updates itself. Tweaks have only been tried in the
+simulator so far.
 
 - **Sign and install in three taps.** Open an IPA, tap Sign & Install, and confirm iOS's own prompt.
 - **See what gets lost before it does.** Your certificate rarely allows everything that an app was made to use.
@@ -19,8 +21,22 @@ that they list, and development needs Developer Mode. Signer has no certificates
 Apple Account.
 
 **If you bought the certificate or share it:** anybody else who has the one that Signer is signed with can make an app
-that reads the certificates and passwords in Signer, once you install it. So do not add a private certificate to such a
-Signer, and do not install apps that somebody else signed with the same one.
+that takes the place of Signer, and gets the certificates and passwords in it. So do not add a private certificate to such
+a Signer, and do not install apps that somebody else signed with the same one.
+
+## Certificates for one app ID
+
+Many profiles name a single app ID, and not a wildcard such as `*`. You can sign any number of apps with one of those. They
+keep their bundle IDs and all get that one app ID in their signature. iOS installs them, but parts of it then take them for
+another app:
+
+- Choosing files does nothing in some apps, and some downloads in the background never arrive.
+- Apps can't be told apart by their app ID, so they can read and delete what others keep under it in the keychain. Signer
+  gives every app a place of its own there, which most of them use without knowing.
+- App clips and watch apps have to go.
+
+An app that needs one of these can have the app ID for its bundle ID. Only one app at a time can. Signer itself works under
+its own, except that it can't take frameworks as tweaks then, because those are folders.
 
 ## How installing works
 
@@ -29,6 +45,9 @@ public service at `api.palera.in` for that, and serves the app from the device t
 
 That service sees your IP address and the app's **name, bundle ID and version**. It never sees the app, your certificate
 or your password. You can choose another one in Settings. It tells iOS what to download, so only use one that you trust.
+
+iOS doesn't tell Signer whether an app is installed. So every copy that Signer signs has a random tag in its `Info.plist`, as
+a type of file it knows, and Signer asks iOS for that.
 
 ## How updates work
 

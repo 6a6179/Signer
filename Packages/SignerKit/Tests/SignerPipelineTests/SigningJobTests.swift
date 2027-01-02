@@ -189,6 +189,11 @@ struct SigningJobTests {
             ipa: first.ipa, changes: AppChanges(bundleID: "me.again"), identity: identity, profile: profile
         ).run(in: folder("work"))
         #expect(second.bundleID == "me.again")
+        // Each copy has a tag of its own, and only that one.
+        let types = try IPAArchive.read(second.ipa, where: { $0 == "Info.plist" })["Info.plist"]
+            .flatMap { PropertyList(contents: $0)?.dictionaryValue?["UTExportedTypeDeclarations"]?.arrayValue }
+        #expect(types?.compactMap { $0.dictionaryValue?["UTTypeIdentifier"]?.stringValue } == [second.tag])
+        #expect(first.tag != second.tag)
         #expect(second.plans[""]?.lost == [])
     }
 
@@ -247,6 +252,58 @@ struct SigningJobTests {
         await #expect(throws: SigningJob.Problem.posesAsSigner(bundleID: "*")) { try await sign(wild, "*", clip: "*.clip") }
     }
 
+    /// With a profile for one app, all apps have the same identifier. Signer can be one of them, as long as that is not the
+    /// name it goes by itself.
+    @Test func sharesAProfileWithSigner() async throws {
+        let folder = try Folder(), ipa = try await makeIPA(folder), identity = try TestIdentity.identity()
+        let one = try TestApp.profile(["application-identifier": "TEAM123456.com.fixed"])
+        let group = "TEAM123456.cat.string.signer"
+        let signer = InstalledCopy(
+            bundleID: "cat.string.signer",
+            identifier: "TEAM123456.com.fixed",
+            keychainGroups: [group]
+        )
+        let result = try await SigningJob(ipa: ipa, identity: identity, profile: one, signer: signer)
+            .run(in: folder("work"))
+        #expect(result.bundleID == "com.old.app")
+        #expect(Set(result.plans.values.map(\.identifier)) == ["TEAM123456.com.fixed"])
+        #expect(!result.plans.values.contains { $0.keychainGroups.contains(group) })
+
+        for copy in [
+            InstalledCopy(bundleID: "com.fixed", identifier: "TEAM123456.com.fixed"),
+            InstalledCopy(bundleID: "cat.signer", identifier: "TEAM123456.other", keychainGroups: ["TEAM123456.com.fixed"]),
+        ] {
+            await #expect {
+                try await SigningJob(ipa: ipa, identity: identity, profile: one, signer: copy).run(in: folder("work"))
+            } throws: { if case SigningJob.Problem.posesAsSigner = $0 { true } else { false } }
+        }
+
+        // Its next version keeps its bundle ID, its identifier and its group.
+        let next = try await SigningJob(
+            ipa: ipa, changes: AppChanges(bundleID: signer.bundleID), identity: identity, profile: one, signer: signer
+        ).run(in: folder("work"))
+        #expect(next.bundleID == signer.bundleID && next.plans[""]?.identifier == signer.identifier)
+        #expect(next.plans[""]?.keychainGroups.first == group)
+
+        // Also when it has the app ID for itself, and its extensions have no other one to get.
+        let own = InstalledCopy(bundleID: "com.fixed", identifier: "TEAM123456.com.fixed")
+        let after = try await SigningJob(
+            ipa: ipa, changes: AppChanges(bundleID: own.bundleID), identity: identity, profile: one, signer: own
+        ).run(in: folder("work"))
+        #expect(after.plans.count == 3 && Set(after.plans.values.map(\.identifier)) == [own.identifier])
+
+        // To some parts of iOS this can be the same name.
+        for copy in [signer, own] {
+            let name = copy.bundleID.uppercased()
+            await #expect(throws: SigningJob.Problem.posesAsSigner(bundleID: name)) {
+                try await SigningJob(
+                    ipa: ipa, changes: AppChanges(bundleID: name), identity: identity, profile: TestApp.profile(),
+                    signer: copy
+                ).run(in: folder("work"))
+            }
+        }
+    }
+
     /// The three kinds of profiles there are: for everything, for everything of one company, and for one app.
     @Test func fitsAnAppToAProfile() async throws {
         let folder = try Folder(), ipa = try await makeIPA(folder)
@@ -270,17 +327,18 @@ struct SigningJobTests {
 
         let single = try TestApp.profile(["application-identifier": "TEAM123456.com.mine"])
         let alone = AppChanges(name: "N").fitting(single, summary)
-        #expect(alone.bundleID == "com.mine" && alone.name == "N" && alone.removesExtensions)
+        #expect(alone == AppChanges(name: "N"))
         let preview = SigningPreview(summary, alone, single)
         #expect(preview.uncovered == [] && preview.isKnown)
         #expect(preview.lost == ["aps-environment", "com.apple.security.application-groups"])
         // What it promises has to be what happens.
         let result = try await SigningJob(ipa: ipa, changes: alone, identity: TestIdentity.identity(), profile: single)
             .run(in: folder("work"))
-        #expect(result.plans.count == 1)
-        #expect(result.plans[""]?.lost == preview.lost)
-        let uncovered = SigningPreview(summary, AppChanges(bundleID: "com.mine"), single).uncovered
-        #expect(uncovered.sorted() == ["com.mine.reporter", "com.mine.widget"])
+        #expect(result.plans.count == 3)
+        #expect(Set(result.plans.values.flatMap(\.lost)).sorted() == preview.lost)
+        #expect(result.plans.values.allSatisfy { $0.identifier == "TEAM123456.com.mine" })
+        let uncovered = SigningPreview(summary, AppChanges(bundleID: "me.new"), company).uncovered
+        #expect(uncovered.sorted() == ["me.new", "me.new.reporter", "me.new.widget"])
     }
 
     /// Whoever looks at an app before it gets signed sees the names it is going to have.
@@ -309,23 +367,24 @@ struct SigningJobTests {
         let signed = try await AppSummary(ipa: result.ipa, workspace: folder("work"))
         #expect(Dictionary(uniqueKeysWithValues: signed.parts.map { ($0.path, $0.bundleID) }) == ids)
 
-        // With a profile for one app, only the app itself is left, and that is what gets signed.
+        // With a profile for one app, the small app and the one for the watch have to go.
         let single = try TestApp.profile(["application-identifier": "TEAM123456.com.mine"])
         let alone = AppChanges().fitting(single, summary)
-        #expect(alone.removesExtensions && alone.removesWatchApp)
+        #expect(!alone.removesExtensions && alone.removesWatchApp && alone.removesClips == true)
         #expect(SigningPreview(summary, alone, single).uncovered == [])
         let small = try await SigningJob(
             ipa: folder("more.ipa"), changes: alone, identity: TestIdentity.identity(), profile: single
         ).run(in: folder("work"))
-        #expect(Array(small.plans.keys) == [""])
+        #expect(small.plans.keys.allSatisfy { !$0.hasPrefix("Watch") && !$0.hasPrefix("AppClips") } && small.plans
+            .count == 5)
     }
 
     @Test func saysWhatIsWrongBeforeItStarts() throws {
         let identity = try TestIdentity.identity()
-        #expect(throws: SigningJob.Problem.profileDoesNotCover(bundleID: "com.other", pattern: "com.mine")) {
+        #expect(throws: SigningJob.Problem.profileDoesNotCover(bundleID: "com.other", pattern: "com.mine.*")) {
             try SigningJob.check(
-                identity: identity, profile: TestApp.profile(["application-identifier": "TEAM123456.com.mine"]),
-                bundleIDs: ["com.mine", "com.other"]
+                identity: identity, profile: TestApp.profile(["application-identifier": "TEAM123456.com.mine.*"]),
+                bundleIDs: ["com.mine.app", "com.other"]
             )
         }
         let stranger = try ProvisioningProfile(file: Encoder.message(Encoder.profile()))
@@ -361,7 +420,7 @@ struct SigningJobTests {
         let folder = try Folder(), ipa = try await makeIPA(folder)
         let job = try SigningJob(
             ipa: ipa, identity: TestIdentity.identity(),
-            profile: TestApp.profile(["application-identifier": "TEAM123456.com.mine"])
+            profile: TestApp.profile(["application-identifier": "TEAM123456.com.mine.*"])
         )
         await #expect(throws: SigningJob.Problem.self) { _ = try await job.run(in: folder("work")) }
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder("work").path).isEmpty)

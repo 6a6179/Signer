@@ -38,18 +38,21 @@ public struct Installer: Sendable {
     public struct System: Sendable {
         public var open: @Sendable (URL) async -> Bool
         public var record: @Sendable (_ bundleID: String) async -> InstalledApps.Record?
-        public var progress: @Sendable (_ bundleID: String) async -> Double?
+        public var progress: @Sendable (_ bundleID: String) async -> InstallProgress?
+        public var isInstalled: @Sendable (_ tag: String) async -> Bool
         public var checkManifest: @Sendable (InstallLink) async throws(Manifest.Problem) -> Void
 
         public init(
             open: @escaping @Sendable (URL) async -> Bool,
             record: @escaping @Sendable (String) async -> InstalledApps.Record? = Self.record,
-            progress: @escaping @Sendable (String) async -> Double? = Self.progress,
+            progress: @escaping @Sendable (String) async -> InstallProgress? = Self.progress(),
+            isInstalled: @escaping @Sendable (String) async -> Bool = Self.isInstalled,
             checkManifest: @escaping @Sendable (InstallLink) async throws(Manifest.Problem) -> Void = Self.checkManifest
         ) {
             self.open = open
             self.record = record
             self.progress = progress
+            self.isInstalled = isInstalled
             self.checkManifest = checkManifest
         }
 
@@ -58,9 +61,13 @@ public struct Installer: Sendable {
             InstalledApps.record(of: bundleID)
         }
 
-        @concurrent public static func progress(_ bundleID: String) async -> Double? {
-            InstalledApps.installProgress(of: bundleID)
+        /// For one install.
+        public static func progress() -> @Sendable (String) async -> InstallProgress? {
+            let watch = InstallWatch()
+            return { @concurrent bundleID in watch.look(at: bundleID) }
         }
+
+        @concurrent public static func isInstalled(_ tag: String) async -> Bool { InstalledApps.contains(tag: tag) }
 
         @concurrent public static func checkManifest(_ link: InstallLink) async throws(Manifest.Problem) {
             try await Manifest.check(link)
@@ -72,8 +79,11 @@ public struct Installer: Sendable {
         var forAnAnswer: Duration = .seconds(600)
         /// Between two pieces of the app that iOS downloads.
         var forMore: Duration = .seconds(120)
-        /// From when iOS has everything until it is done with it. It checks every single file, which takes a while.
-        var forTheRest: Duration = .seconds(90)
+        /// From when iOS has everything, or has last said something, until nobody believes in it any more. It checks every
+        /// single file, which takes a while.
+        var forTheRest: Duration = .seconds(45)
+        /// From when iOS has ended the install without saying that it went well. The app can still turn up.
+        var forASurprise: Duration = .seconds(5)
         var bytesPerSecond: Int64 = 20 << 20
         var betweenLooks: Duration = .milliseconds(500)
     }
@@ -94,13 +104,34 @@ public struct Installer: Sendable {
 
     private enum Signal: Sendable {
         case server(LoopbackServer.Event)
-        case look(InstalledApps.Record?, progress: Double?)
+        case look(Look)
+        /// Comes as regularly, whether iOS answers or not.
+        case tick
+    }
+
+    /// What iOS says about the app at one moment.
+    struct Look: Sendable, Equatable {
+        /// Where it is. On a device, iOS only says that about Signer itself.
+        var path: String?
+        var progress: InstallProgress?
+        /// Nil when this copy was there before, because then that says nothing.
+        var hasTag: Bool?
+
+        var text: String {
+            let state = switch progress {
+            case nil: "no progress"
+            case let .running(fraction): "at \(Int(fraction * 10) * 10) %"
+            case let .over(fraction): "ended at \(Int(fraction * 100)) %"
+            }
+            return "iOS: \(state), " + (hasTag.map { $0 ? "this copy is there" : "this copy isn't there" } ?? "tag unknown")
+        }
     }
 
     /// Returns after the last step, which is `installed` or `unconfirmed`. Cancelling it stops the server, and with it
     /// a download that is still running.
     public func install(
-        _ file: URL, as item: InstallItem, by route: Route, report: @escaping @Sendable (Step) -> Void
+        _ file: URL, as item: InstallItem, tag: String? = nil, by route: Route,
+        note: @escaping @Sendable (String) -> Void = { _ in }, report: @escaping @Sendable (Step) -> Void
     ) async throws {
         report(.preparing)
         let server: LoopbackServer
@@ -110,7 +141,7 @@ public struct Installer: Sendable {
             throw Problem.cannotServe(String(describing: error))
         }
         do {
-            try await install(from: server, item, route, report)
+            try await install(from: server, item, tag, route, note, report)
             await server.stop()
         } catch {
             await server.stop()
@@ -119,7 +150,8 @@ public struct Installer: Sendable {
     }
 
     private func install(
-        from server: LoopbackServer, _ item: InstallItem, _ route: Route, _ report: @escaping @Sendable (Step) -> Void
+        from server: LoopbackServer, _ item: InstallItem, _ tag: String?, _ route: Route,
+        _ note: @escaping @Sendable (String) -> Void, _ report: @escaping @Sendable (Step) -> Void
     ) async throws {
         guard let link = try? InstallLink(item: item, ipaURL: server.ipaURL, manifestService: manifestService) else {
             throw Problem.unusableManifestService
@@ -132,7 +164,10 @@ public struct Installer: Sendable {
         }
         try Task.checkCancellation()
 
-        let before = await system.record(item.bundleID)
+        // The same copy can be installed twice. Then it has been there all the time.
+        var tag = tag
+        if let known = tag, await system.isInstalled(known) { tag = nil }
+        let before = await system.record(item.bundleID)?.path
         let isOpen = await system.open(route == .link ? link.installURL : server.pageURL)
         try Task.checkCancellation()
         guard isOpen else { throw Problem.linkRefused }
@@ -143,57 +178,79 @@ public struct Installer: Sendable {
         let watching = Task {
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { for await event in server.events { continuation.yield(.server(event)) } }
-                group.addTask {
+                group.addTask { [tag] in
                     while await (try? Task.sleep(for: patience.betweenLooks)) != nil {
-                        await continuation.yield(.look(
-                            system.record(item.bundleID), progress: system.progress(item.bundleID)
-                        ))
+                        let record = await system.record(item.bundleID), progress = await system.progress(item.bundleID)
+                        var look = Look(path: record?.isInstalled == false ? nil : record?.path, progress: progress)
+                        if let tag { look.hasTag = await system.isInstalled(tag) }
+                        continuation.yield(.look(look))
                     }
+                }
+                group.addTask {
+                    while await (try? Task.sleep(for: patience.betweenLooks)) != nil { continuation.yield(.tick) }
                 }
             }
         }
         defer { watching.cancel() }
-        try await follow(signals, since: before, report)
+        try await follow(signals, since: before, note, report)
     }
 
+    /// Two things say that an install went well. iOS sets its progress to the end, and to the start when it did not. And it
+    /// knows the tag of the new copy. The rest of this is for when neither comes, so that nobody waits forever.
     private func follow(
-        _ signals: AsyncStream<Signal>, since before: InstalledApps.Record?, _ report: @Sendable (Step) -> Void
+        _ signals: AsyncStream<Signal>, since before: String?, _ note: @Sendable (String) -> Void,
+        _ report: @Sendable (Step) -> Void
     ) async throws {
-        let clock = ContinuousClock()
-        let start = clock.now
-        var lastPiece: ContinuousClock.Instant?
-        var end: (sent: ContinuousClock.Instant, limit: Duration)?
-        var isLate = false
+        // Everything is counted in ticks. While Signer is suspended there are none, and the time does not count.
+        var waited = Duration.zero
+        var hasAsked = false, isSent = false, isLate = false, limit = patience.forTheRest
+        var last = Look(), hasStarted = false, good = 0
 
         for await signal in signals {
             switch signal {
             case let .server(.failed(reason)):
                 throw Problem.cannotServe(reason)
             case .server(.requested(method: "GET", _)):
-                if lastPiece == nil { report(.sending(0)) }
-                lastPiece = clock.now
+                if !hasAsked { report(.sending(0)) }
+                hasAsked = true
+                waited = .zero
             case let .server(.sent(bytes, total)):
-                lastPiece = clock.now
-                guard end == nil else { continue }
+                guard !isSent else { continue }
+                waited = .zero
                 if bytes < total {
                     report(.sending(Double(bytes) / Double(total)))
                 } else {
-                    end = (clock.now, patience.forTheRest + .seconds(total / patience.bytesPerSecond))
+                    isSent = true
+                    limit = patience.forTheRest + .seconds(total / patience.bytesPerSecond)
                     report(.installing)
                 }
             case .server:
                 continue
-            case let .look(record, progress):
-                // Every copy of an app gets a new folder. While iOS is busy the new one may be there already.
-                let isNew = record?.path != nil && record?.path != before?.path && record?.isInstalled != false
-                if let end {
-                    if isNew, progress == nil || progress == 1 { return report(.installed) }
-                    if clock.now - end.sent > end.limit { return report(.unconfirmed) }
-                } else if let lastPiece {
-                    if clock.now - lastPiece > patience.forMore { return report(.unconfirmed) }
-                } else if clock.now - start > patience.forAnAnswer {
+            case let .look(look):
+                if look != last {
+                    if look.text != last.text { note(look.text) }
+                    if look.progress != last.progress { waited = isSent ? .zero : waited }
+                    last = look
+                }
+                // One that ended before this began was another install.
+                if case .running = look.progress { hasStarted = true }
+                guard isSent else { continue }
+                let isNew = look.path != nil && look.path != before && !look.isBusy
+                let isGood = look.hasTag == true || isNew || (hasStarted && look.progress?.isComplete == true)
+                good = isGood ? good + 1 : 0
+                // Twice, because iOS changes several things one after the other.
+                if good == 2 { return report(.installed) }
+            case .tick:
+                waited += patience.betweenLooks
+                if isSent {
+                    var limit = limit
+                    if hasStarted, case .over = last.progress { limit = min(limit, patience.forASurprise) }
+                    if waited > limit, good == 0 { return report(.unconfirmed) }
+                } else if hasAsked {
+                    if waited > patience.forMore { return report(.unconfirmed) }
+                } else if waited > patience.forAnAnswer {
                     throw Problem.noAnswer
-                } else if !isLate, clock.now - start > patience.untilLate {
+                } else if !isLate, waited > patience.untilLate {
                     isLate = true
                     report(.waiting(isLate: true))
                 }
@@ -201,4 +258,8 @@ public struct Installer: Sendable {
         }
         throw CancellationError()
     }
+}
+
+private extension Installer.Look {
+    var isBusy: Bool { if case let .running(fraction) = progress { fraction > 0 && fraction < 1 } else { false } }
 }

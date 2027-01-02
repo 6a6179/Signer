@@ -13,11 +13,7 @@ struct RepoAppView: View {
            let app = entry.repo?.apps.first(where: { $0.id == id }) {
             RepoAppPage(entry: entry, app: app)
         } else {
-            ContentUnavailableView(
-                "This App Is Gone",
-                systemImage: "square.dashed",
-                description: Text("The repo no longer lists it.")
-            )
+            ContentUnavailableView("This App Is Gone", systemImage: "square.dashed")
         }
     }
 }
@@ -46,21 +42,15 @@ private struct RepoAppPage: View {
     }
 
     private var header: some View {
-        HStack(alignment: .top, spacing: 16) {
-            AppIcon(url: app.iconURL, size: 110)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(app.name).font(.title2.bold())
-                if let line = app.subtitle ?? app.developer { Text(line).font(.subheadline).foregroundStyle(.secondary) }
-                Spacer(minLength: 8)
-                GetButton(entry: entry, app: app, isProminent: true)
-            }
-            .frame(minHeight: 110)
+        PageHeader(title: app.name, subtitle: app.subtitle ?? app.developer) {
+            AppIcon(url: app.iconURL, size: AppIcon.large)
+        } action: {
+            GetButton(entry: entry, app: app, isProminent: true)
         }
-        .padding(.vertical, 8)
     }
 
     private var news: some View {
-        part("What's New") {
+        part("What's New", more: app.versions.count > 1 ? RepoPlace.versions(entry.id, app.id) : nil) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(version.title)
@@ -69,11 +59,6 @@ private struct RepoAppPage: View {
                 }
                 .font(.subheadline).foregroundStyle(.secondary)
                 if let notes = version.notes { LongText(text: notes) }
-                if app.versions.count > 1 {
-                    // A link of its own inside of a row, without the arrow that would belong to all of it.
-                    NavigationLink("All \(app.versions.count) Versions", value: RepoPlace.versions(entry.id, app.id))
-                        .navigationLinkIndicatorVisibility(.hidden).foregroundStyle(.tint)
-                }
             }
         }
     }
@@ -82,11 +67,11 @@ private struct RepoAppPage: View {
         VStack(spacing: 10) {
             if let developer = app.developer { LabeledContent("Developer", value: developer) }
             if let size = version.size { LabeledContent("Size", value: size.formatted(.byteCount(style: .file))) }
-            if let minimum = version.minimumOS { LabeledContent("Needs", value: "iOS \(minimum)") }
-            if let maximum = version.maximumOS { LabeledContent("Last supported", value: "iOS \(maximum)") }
+            if let minimum = version.minimumOS { LabeledContent("Requires", value: "iOS \(minimum)") }
+            if let maximum = version.maximumOS { LabeledContent("Up to", value: "iOS \(maximum)") }
             LabeledContent("Bundle ID", value: app.bundleID)
             LabeledContent("Repo", value: entry.name)
-            LabeledContent("Checksum", value: version.sha256 == nil ? "None" : "Gets checked")
+            if version.isBeta { LabeledContent("Kind", value: "Beta") }
         }
         .font(.subheadline)
         .textSelection(.enabled)
@@ -94,10 +79,12 @@ private struct RepoAppPage: View {
 
     @ViewBuilder
     private var permissions: some View {
-        let abilities = Abilities.names(for: app.entitlements)
+        let abilities = Abilities.permissions(for: app.entitlements)
         if !app.privacy.isEmpty || !abilities.isEmpty {
-            part("The Repo Says It Uses") {
+            part("Permissions") {
                 VStack(alignment: .leading, spacing: 10) {
+                    // Nobody has looked into the app yet. Its page in the library has what is really in there.
+                    Text("According to the repo").foregroundStyle(.secondary)
                     ForEach(app.privacy.sorted { $0.key < $1.key }, id: \.key) { key, text in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(Abilities.accessName(for: key))
@@ -112,9 +99,19 @@ private struct RepoAppPage: View {
         }
     }
 
-    private func part(_ title: LocalizedStringKey, @ViewBuilder content: () -> some View) -> some View {
+    private func part(
+        _ title: LocalizedStringKey, more: RepoPlace? = nil, @ViewBuilder content: () -> some View
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                if let more {
+                    Spacer()
+                    // A link of its own inside of a row, without the arrow that would belong to all of it.
+                    NavigationLink("All Versions", value: more).font(.subheadline)
+                        .navigationLinkIndicatorVisibility(.hidden).foregroundStyle(.tint)
+                }
+            }
             content()
         }
         .padding(.vertical, 8)
@@ -125,19 +122,21 @@ private struct RepoAppPage: View {
 struct LongText: View {
     let text: String
     var style = HierarchicalShapeStyle.primary
+    var lines = 4
     @State private var isOpen = false
     @State private var height = CGFloat.zero
     @State private var wholeHeight = CGFloat.zero
 
     var body: some View {
-        // While there are only four lines, none of them should be empty.
-        let short = text.replacing(/\n\s*\n/, with: "\n")
+        let text = text.withoutMarkup
+        // While there are only a few lines, none of them should be empty.
+        let short = text.withoutEmptyLines
         VStack(alignment: .leading, spacing: 4) {
-            Text(isOpen ? text : short).font(.subheadline).lineLimit(isOpen ? nil : 4).foregroundStyle(style)
+            Text(isOpen ? text : short).font(.subheadline).lineLimit(isOpen ? nil : lines).foregroundStyle(style)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                 .background(alignment: .top) {
                     // Only laying it out tells whether something is missing. It takes no space and nobody sees it, and
-                    // the start is enough to fill four lines of any screen.
+                    // the start is enough to fill a few lines of any screen.
                     if !isOpen {
                         Text(short.prefix(1500)).font(.subheadline).fixedSize(horizontal: false, vertical: true).hidden()
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wholeHeight = $0 }
@@ -201,12 +200,12 @@ struct VersionsView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(version.title).font(.headline)
-                                    Text(details(of: version)).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(details(of: version, in: app)).font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 GetButton(entry: entry, app: app, version: version)
                             }
-                            if let notes = version.notes { LongText(text: notes, style: .secondary) }
+                            if let notes = version.notes { LongText(text: notes, style: .secondary, lines: 2) }
                         }
                         .padding(.vertical, 4)
                     }
@@ -219,10 +218,11 @@ struct VersionsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func details(of version: Repo.Version) -> String {
+    private func details(of version: Repo.Version, in app: Repo.App) -> String {
         [
             version.date?.formatted(date: .abbreviated, time: .omitted), version.size?.formatted(.byteCount(style: .file)),
-            version.isBeta ? "Beta" : nil,
+            // When all of them are, it tells nobody which one to take.
+            version.isBeta && !app.versions.allSatisfy(\.isBeta) ? "Beta" : nil,
         ].compactMap(\.self).joined(separator: " · ")
     }
 }

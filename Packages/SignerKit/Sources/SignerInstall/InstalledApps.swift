@@ -1,5 +1,45 @@
 import CSystemApps
 import Foundation
+import Synchronization
+
+/// What iOS says about an app that it is installing.
+public enum InstallProgress: Sendable, Equatable {
+    /// From 0 to 1.
+    case running(Double)
+    /// It is done with it, whatever became of it. This is the last it said: all of it when that went well.
+    case over(Double)
+
+    /// Whether iOS got to the end, and did not only stop somewhere.
+    public var isComplete: Bool { if case let .over(fraction) = self { fraction > 0.999 } else { false } }
+}
+
+/// Follows one install.
+///
+/// iOS only gives its progress to others while it is at work, and takes it away at the end. Asking anew then gives the
+/// same as if there had never been an install. But whoever still holds the old one can see how it ended.
+public final class InstallWatch: Sendable {
+    private let last = Mutex<UncheckedProgress?>(nil)
+
+    /// Safe to read from any thread, which the SDK does not say in Swift's terms.
+    private struct UncheckedProgress: @unchecked Sendable {
+        let progress: Progress
+    }
+
+    public init() {}
+
+    public func look(at bundleID: String) -> InstallProgress? { look(SystemAppsInstallProgress(bundleID)) }
+
+    func look(_ current: Progress?) -> InstallProgress? {
+        let new = current.map(UncheckedProgress.init)
+        return last.withLock { last in
+            if let new {
+                last = new
+                return .running(new.progress.fractionCompleted)
+            }
+            return last.map { .over($0.progress.fractionCompleted) }
+        }
+    }
+}
 
 /// What iOS will say about other apps on this device. All of it comes from private calls, so every answer is optional
 /// and "nothing" never means that something went wrong.
@@ -14,11 +54,6 @@ public enum InstalledApps {
         public var registered: Date?
     }
 
-    /// How far iOS is with installing an app, from 0 to 1, or nil when it is not installing it or will not say.
-    public static func installProgress(of bundleID: String) -> Double? {
-        SystemAppsInstallProgress(bundleID)?.fractionCompleted
-    }
-
     public static func record(of bundleID: String) -> Record? {
         guard let record = SystemAppsRecord(bundleID) else { return nil }
         return Record(
@@ -30,6 +65,9 @@ public enum InstalledApps {
             registered: record["registered"] as? Date,
         )
     }
+
+    /// Whether an app with this tag is on the device. See `AppChanges.tag`.
+    public static func contains(tag: String) -> Bool { SystemAppsDeclareType(tag) }
 
     @discardableResult
     public static func open(_ bundleID: String) -> Bool {

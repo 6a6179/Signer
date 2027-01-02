@@ -72,18 +72,18 @@ final class Job: Identifiable {
 
     var text: String {
         switch step {
-        case .queued: "Waiting for another job"
+        case .queued: "Waiting"
         case .signing(.unpacking, _): "Unpacking"
         case .signing(.signing, _): "Signing"
-        case .signing(.checking, _): "Checking the signature"
+        case .signing(.checking, _): "Verifying"
         case .signing(.packing, _): "Packing"
-        case .installing(.preparing): "Getting ready to install"
+        case .installing(.preparing): "Preparing"
         case .installing(.waiting): "Tap Install when iOS asks"
-        case .installing(.sending): "iOS is downloading the app"
-        case .installing(.installing): "iOS is installing the app"
+        case .installing(.sending): "Sending to iOS"
+        case .installing(.installing): "Installing"
         case .installing(.installed): "Installed"
         case .installing(.unconfirmed): "Couldn't confirm the install"
-        case .postponed: "Signer has to be closed"
+        case .postponed: "Close Signer to finish"
         case .signed: "Signed"
         case let .failed(failure): failure.title
         }

@@ -29,6 +29,8 @@ installs the result through iOS's own install prompt. The project is GPL-3.0.
   them, `make lint` checks the formatting and the scripts. All three must pass before a push.
 - `make try-tweaks` injects the test tweak into Probe with the real code and starts it in the simulator that is running.
   All checks in its list should be green, the settings from the second launch on.
+- `scripts/check-launch.sh` starts Signer as a release build in a simulator. The pipeline does that before every release,
+  because a version that closes right away can't get the next one either.
 - `make phone-test` builds `Probe-test.ipa` and `ProbeTweak.deb`, for doing the same on a phone with Signer.
 - Some tests only run on request, with what they need in the environment. `SIGNER_LIVE=1` talks to the real manifest
   service (`--filter liveService`), `SIGNER_IPAS=a.ipa:b.ipa` signs real apps and lets Apple's tool check them
@@ -47,13 +49,23 @@ installs the result through iOS's own install prompt. The project is GPL-3.0.
 - IPAs, .debs, tweaks, links and what the manifest service sends are untrusted. Check sizes, paths and offsets before
   using them, and never run anything out of a .deb.
 - Keys, passwords and profiles never go into a log, a link or the Documents folder.
-- No app that Signer signs gets into one of Signer's own keychain groups, whatever it asks for. The keys of the
-  certificates are in there. `EntitlementPlan` sees to that, with what `InstalledCopy` reads from Signer's signature.
+- No app that Signer signs gets into one of Signer's own keychain groups, whatever it asks for. `EntitlementPlan` sees to
+  that, with what `InstalledCopy` reads from Signer's signature.
+- There is one group that nobody can be kept out of. With a profile for one app, every app has the same
+  `application-identifier`, and with it the group of that name. So the keys of the certificates are never in the keychain
+  as they are. `SealedStore` has them in encrypted files in Signer's own folder, and only the key to those in the keychain.
+- Signer has to work when its `application-identifier` is not its bundle ID, because that is what such a profile makes of
+  it. iOS then does not let it open files where they are, so use `filePicker` and never `fileImporter`. The simulator does
+  the same when it is built with `CODE_SIGN_ENTITLEMENTS` for a file with another `application-identifier`.
 - What takes the place of Signer gets all of that. So it either comes from Signer's own releases, or somebody has read the
   warning in the sign sheet. Nothing else may sign an IPA that nobody has seen there, such as a retry after an update.
 - A new version of Signer has to keep the `application-identifier` of the installed one to the letter, or iOS refuses it.
 - The local server listens on 127.0.0.1 only and answers nothing but 404 without its secret path.
 - Nothing in the app may claim that an install worked unless iOS said so. "Couldn't confirm" is a valid answer.
+- About other apps, iOS tells a sandboxed one nothing but "not installed", even when they are. The simulator does tell, so
+  what works there proves nothing. Two things do get through: the last value of iOS's own progress (`InstallWatch`), and
+  the tag that every signed copy has, a type of file that nobody uses (`AppChanges.newTag`).
+- Texts in the app are short. One that only explains what somebody sees anyway has to go.
 
 ## Versions and releases
 

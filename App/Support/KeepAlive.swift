@@ -9,11 +9,20 @@ import os
 ///
 /// All of it happens on a queue of its own, because the audio system can take many seconds to answer.
 final nonisolated class KeepAlive: Sendable {
-    private let queue = DispatchQueue(label: "signer.keep-alive")
+    // One for all, because they share the audio session, and the first to stop must not take it from the others.
+    private static let queue = DispatchQueue(label: "signer.keep-alive")
+    private nonisolated(unsafe) static var count = 0
+    private var queue: DispatchQueue { Self.queue }
     private let logger = Logger(subsystem: "cat.string.signer", category: "keep-alive")
     // Both are only touched on the queue.
     private nonisolated(unsafe) var player: AVAudioPlayer?
     private nonisolated(unsafe) var observers: [any NSObjectProtocol] = []
+
+    /// Starting takes a moment, and everybody who wanted it can be gone by then without a chance to stop it.
+    deinit {
+        guard player != nil else { return }
+        Self.queue.async { Self.release() }
+    }
 
     /// False when iOS refuses, which leaves the app usable but only while it stays in front.
     @discardableResult
@@ -37,8 +46,13 @@ final nonisolated class KeepAlive: Sendable {
             guard player != nil else { return }
             player?.stop()
             player = nil
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            Self.release()
         }
+    }
+
+    private static func release() {
+        count -= 1
+        if count == 0 { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
 
     private func play() -> Bool {
@@ -48,6 +62,7 @@ final nonisolated class KeepAlive: Sendable {
             try session.setActive(true)
             let player = try AVAudioPlayer(data: Self.silence, fileTypeHint: AVFileType.wav.rawValue)
             player.numberOfLoops = -1
+            if self.player == nil { Self.count += 1 }
             self.player = player
             return player.play()
         } catch {

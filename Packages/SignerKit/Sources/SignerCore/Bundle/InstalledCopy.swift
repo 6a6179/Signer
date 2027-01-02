@@ -5,7 +5,7 @@ import SignerMachO
 /// What an app that is on this device was given when it was signed.
 ///
 /// Signer has to know that about itself, for two reasons. Only an app with the same identifier can take its place. And
-/// whatever is in one of its keychain groups can read the keys of the certificates, so no other app may get into one.
+/// whatever is in one of its keychain groups can read what it has there, so no other app may get into one.
 public struct InstalledCopy: Sendable, Equatable {
     public var bundleID: String
     /// Its `application-identifier`, such as `ABCDE12345.com.example.app`. Some signers copy the one of the profile, and
@@ -43,9 +43,32 @@ public struct InstalledCopy: Sendable, Equatable {
         #endif
     }
 
-    /// Those that nobody else may get into. A few groups are Apple's and the same for everyone.
+    /// Its bundle ID with the team in front, which is what its identifier is most of the time.
+    private var ownName: String { identifier.dropLast(EntitlementPlan.withoutPrefix(identifier).count) + bundleID }
+
+    /// Whether its identifier says the same as its bundle ID. With a profile for one app it often does not, and then a few
+    /// parts of iOS take it for another app: the ones that open files where they are, and that download in the background.
+    public var hasOwnIdentifier: Bool { identifier == ownName }
+
+    /// Whether others have the same identifier, because they are all signed with a profile for one app.
+    private var sharesIdentifier: Bool { !hasOwnIdentifier && !identifier.hasSuffix("*") }
+
+    /// Those that nobody else may get into. A few groups are Apple's and the same for everyone. Every app is in the one that
+    /// has its identifier for a name, so when that is a shared one, there is no keeping others out.
     public var ownGroups: Set<String> {
         Set(([identifier] + keychainGroups).filter { EntitlementPlan.withoutPrefix($0) != $0 })
+            .subtracting(sharesIdentifier ? [identifier] : [])
+    }
+
+    /// The keychain group to keep things in: one that is named after its bundle ID if it has that, because no other app gets
+    /// it from Signer. The one that is named after its identifier is always there.
+    public var keyGroup: String { keychainGroups.contains(ownName) ? ownName : identifier }
+
+    /// Whether a bundle ID only differs in things like capital letters. Apple says that those do not count, so nobody knows
+    /// for sure that iOS takes it for another app.
+    public func isImitated(by bundleID: String) -> Bool {
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        return bundleID != self.bundleID && bundleID.compare(self.bundleID, options: options) == .orderedSame
     }
 
     /// Whether an app with this bundle ID takes its place when it is signed with this profile.

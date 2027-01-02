@@ -58,12 +58,12 @@ struct AppsView: View {
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Menu("Add App", systemImage: "plus") {
-                            Button("Choose a File…", systemImage: "folder") { isChoosing = true }
-                            Button("Add from URL…", systemImage: "link") { model.sheet = .addApp("") }
+                            Button("Open IPA", systemImage: "folder") { isChoosing = true }
+                            Button("From URL", systemImage: "link") { model.sheet = .addApp("") }
                         }
                     }
                 }
-                .searchable(text: $search, prompt: "Search")
+                .searchable($search, prompt: "Search", if: !model.apps.isEmpty)
                 // Whoever has just typed in an address wants to see what comes of it, and the list can be long.
                 .onChange(of: model.requested) { _, id in
                     guard let id else { return }
@@ -77,23 +77,22 @@ struct AppsView: View {
         .onChange(of: model.requested) { _, id in
             if id != nil { path = [] }
         }
+        // Without any apps, there is no field for it either.
+        .onChange(of: model.apps.isEmpty) { _, isEmpty in if isEmpty { search = "" } }
         // Another signer may have claimed .ipa files under a type of its own. Allowing every file and looking inside
         // is the only way that always works.
-        .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.ipa, .data]) { result in
-            if case let .success(url) = result { model.open(url) }
-        }
+        .filePicker(isPresented: $isChoosing, types: [.ipa, .data]) { $0.forEach(model.open) }
         .dropDestination(for: URL.self) { urls, _ in urls.forEach(model.open) }
     }
 
     private var empty: some View {
-        ContentUnavailableView {
-            Label("No Apps Yet", systemImage: "square.stack.3d.up")
-        } description: {
-            Text("Open an IPA from Files or from a URL, or get an app from a repo.")
-        } actions: {
-            Button("Choose a File…") { isChoosing = true }.buttonStyle(.glassProminent)
-            Button("Add from URL…") { model.sheet = .addApp("") }.buttonStyle(.glass)
-            Button("Go to Repos") { model.place = .repos }.buttonStyle(.glass)
+        EmptyPage("No Apps", symbol: "square.stack.3d.up.fill") {
+            WideButton("Open IPA", systemImage: "folder") { isChoosing = true }.buttonStyle(.glassProminent)
+            HStack(spacing: 10) {
+                WideButton("From URL", systemImage: "link") { model.sheet = .addApp("") }
+                WideButton("Repos", systemImage: "globe") { model.place = .repos }
+            }
+            .buttonStyle(.glass)
         }
     }
 }
@@ -101,7 +100,6 @@ struct AppsView: View {
 private struct AppRow: View {
     @Environment(AppModel.self) private var model
     let app: LibraryApp
-    @State private var isDeleting = false
 
     var body: some View {
         let download = model.download(for: app), activity = model.activity(of: app)
@@ -113,7 +111,7 @@ private struct AppRow: View {
             if let offer = model.offer(for: app, showsValidity: true) { OfferButton(offer) } else { RowNote("Can't sign") }
         }
         // Without the role of a destructive button, which would take the row away before anybody has confirmed it.
-        .swipeActions { Button("Delete", systemImage: "trash") { isDeleting = true }.tint(.red) }
+        .swipeActions { Button("Delete", systemImage: "trash") { model.sheet = .deleteApp(app.id) }.tint(.red) }
         .contextMenu {
             // The button in the row only does one thing, and may say something else. Here is all of it in words.
             if let download {
@@ -129,24 +127,11 @@ private struct AppRow: View {
                 }
                 InstallButton(app: app, signed: signed)
             }
-            if app.obstacle == nil { Button("Sign…", systemImage: "signature") { model.sheet = .sign(app.id) } }
+            if app.obstacle == nil { Button("Sign", systemImage: "signature") { model.sheet = .sign(app.id) } }
             if app.signed != nil {
                 ShareLink(item: model.signedCopy(of: app)) { Label("Share Signed IPA", systemImage: "square.and.arrow.up") }
             }
-            Button("Delete", systemImage: "trash", role: .destructive) { isDeleting = true }
-        }
-        .deleteConfirmation(for: app, isPresented: $isDeleting) { model.remove(app) }
-    }
-}
-
-extension View {
-    func deleteConfirmation(
-        for app: LibraryApp, isPresented: Binding<Bool>, delete: @escaping () -> Void
-    ) -> some View {
-        confirmationDialog("Delete \(app.name) from Signer?", isPresented: isPresented, titleVisibility: .visible) {
-            Button("Delete", role: .destructive, action: delete)
-        } message: {
-            Text("If it's on your Home Screen, it stays there.")
+            Button("Delete", systemImage: "trash", role: .destructive) { model.sheet = .deleteApp(app.id) }
         }
     }
 }

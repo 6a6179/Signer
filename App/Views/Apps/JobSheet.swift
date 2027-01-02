@@ -14,8 +14,6 @@ struct JobSheet: View {
         ZStack {
             if let job { JobView(job: job) }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
         .onAppear { last = job }
     }
 }
@@ -25,29 +23,9 @@ private struct JobView: View {
     let job: Job
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                AppIcon(url: model.app(job.appID).map(model.icon), size: 88)
-                VStack(spacing: 6) {
-                    Text(job.name).font(.title2.bold())
-                    Text(job.text).foregroundStyle(.secondary)
-                        .contentTransition(.opacity).animation(.default, value: job.text)
-                }
-                indicator.frame(minHeight: 32)
-                if let details {
-                    Text(details).font(.subheadline).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 32)
-            .padding(.top, 32)
-            .padding(.bottom, 12)
-            .frame(maxWidth: .infinity)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .bottomBar { buttons }
-        .accessibilityAction(.escape) { model.sheet = nil }
+        SmallSheet(title: job.name, text: job.text, details: details) {
+            AppIcon(url: model.app(job.appID).map(model.icon))
+        } status: { indicator } buttons: { buttons }
     }
 
     @ViewBuilder
@@ -64,11 +42,7 @@ private struct JobView: View {
         case .postponed:
             symbol("hourglass", .tint)
         default:
-            if let progress = job.progress {
-                ProgressView(value: progress).frame(maxWidth: 260)
-            } else {
-                ProgressView().controlSize(.large)
-            }
+            ProgressRing(progress: job.progress)
         }
     }
 
@@ -77,46 +51,35 @@ private struct JobView: View {
         Image(systemName: name).font(.largeTitle).foregroundStyle(style).accessibilityHidden(true)
     }
 
-    /// What the certificate asks for after an install.
-    private var advice: String {
-        let entry = signed.flatMap { model.certificate($0.signed.certificate) }
-        return switch entry?.profile.kind {
-        case .development:
-            "If iOS asks for Developer Mode, turn it on in Settings, under Privacy & Security."
-        case .enterprise:
-            "Before you open it the first time, trust “\(entry?.name ?? "the developer")” in Settings, under General, VPN & Device Management."
-        default: "Stay online when you open it the first time, because iOS checks the certificate."
+    /// What the certificate asks for after an install. Nothing, when Signer itself runs with the same kind of it, because
+    /// then somebody has been through that.
+    private var advice: String? {
+        guard let entry = signed.flatMap({ model.certificate($0.signed.certificate) }) else { return nil }
+        return switch entry.profile.kind {
+        case .development where AppModel.ownProfile?.kind != .development:
+            "Needs Developer Mode, in Settings › Privacy & Security."
+        case .enterprise where AppModel.ownProfile?.teamID != entry.profile.teamID:
+            "Trust “\(entry.name)” first, in Settings › General › VPN & Device Management."
+        default: nil
         }
     }
 
+    private static let reasons = "this device may not be in the profile, or the certificate was revoked."
+
     private var details: String? {
         switch job.step {
-        case .installing(.installing) where isSigner:
-            "It replaces Signer as soon as this one is closed. Open it again in a moment."
+        case .installing(.installing) where isSigner: "Signer closes to finish. Open it again in a moment."
         case .installing(.waiting(isLate: true)) where isSigner && job.route == .link:
-            "Nothing happened so far. If you tapped Install, go to the Home Screen. If no prompt came up, try Safari."
-        case .installing(.waiting(isLate: true)) where job.route == .link:
-            "Nothing happened so far. If no prompt came up, try Safari. If you tapped Cancel, you can stop here."
-        case .installing(.waiting) where job.route == .safari: "In Safari, tap Open, and then Install."
-        case .installing(.waiting) where isSigner:
-            "After that, Signer has to close, because iOS can't replace it while it's open."
-        case .installing(.waiting): "The prompt can take a few seconds."
-        case .installing(.sending) where isSigner: "Stay in Signer until iOS has all of it."
-        case .installing(.sending):
-            job.goesOnInBackground ? "You can leave Signer. The download goes on." : "Stay in Signer until iOS has all of it."
-        case .installing(.installed) where isSigner: "Close Signer and open it again."
-        case .installing(.installed): advice
+            "Tapped Install? Go to the Home Screen. No prompt? Use Safari."
+        case .installing(.waiting(isLate: true)) where job.route == .link: "No prompt? Use Safari."
+        case .installing(.waiting) where job.route == .safari: "In Safari, tap Open, then Install."
+        case .installing(.waiting) where isSigner: "Signer closes afterwards to finish."
+        case .installing(.sending): isSigner || !job.goesOnInBackground ? "Keep Signer open." : nil
+        case .installing(.installed): isSigner ? "Reopen Signer to use it." : advice
         case .installing(.unconfirmed) where isSigner:
-            "This is still the old version. If its icon on the Home Screen is loading, wait a moment. If not, this device may "
-                + "be missing from the profile, or the certificate was revoked."
-        case .installing(.unconfirmed):
-            "iOS doesn't always say how an install ended. Look at the Home Screen. If the app isn't there, this device may "
-                + "be missing from the profile, or the certificate was revoked."
-        case .postponed:
-            "iOS puts the new version in place once Signer is closed. "
-                + (model.jobs.contains(where: \.isRunning)
-                    ? "That stops your other jobs, so wait for them."
-                    : "If it doesn't, this device may be missing from the profile, or the certificate was revoked.")
+            "Still the old version. If its icon is loading, wait a moment. If not, " + Self.reasons
+        case .installing(.unconfirmed): "Check the Home Screen. If it's not there, " + Self.reasons
+        case .postponed: model.isBusy(besides: job) ? "Wait for the other jobs first." : nil
         case let .failed(failure): failure.details
         default: nil
         }
@@ -130,57 +93,58 @@ private struct JobView: View {
         model.app(job.appID).flatMap { app in app.signed.map { (app, $0) } }
     }
 
+    @ViewBuilder
     private var buttons: some View {
-        VStack(spacing: 4) {
-            switch job.step {
-            case .installing(.installed):
-                if let signed, !isSigner {
-                    MainButton(title: "Open") {
-                        model.sheet = nil
-                        model.launch(signed.app)
-                    }
+        switch job.step {
+        case .installing(.installed):
+            if let signed, !isSigner {
+                MainButton(title: "Open") {
+                    model.sheet = nil
+                    model.launch(signed.app)
                 }
-                Button("Done") { model.sheet = nil }.padding(.vertical, 8)
-            case .signed:
-                if let signed, model.canInstall(signed.signed) {
-                    MainButton(title: "Install") { model.install(signed.app) }
-                }
-                Button("Done") { model.sheet = nil }.padding(.vertical, 8)
-            case .installing(.unconfirmed), .failed:
-                if job.step == .failed(.linkRefused), job.route == .link {
-                    MainButton(title: "Try Through Safari") { model.tryAgain(job, by: .safari) }
-                } else {
-                    MainButton(title: "Try Again") { model.tryAgain(job) }
-                }
-                HStack(spacing: 32) {
-                    if isSigner, let signed { ShareLink("Share IPA", item: model.signedCopy(of: signed.app)) }
-                    ShareLink("Share Log", item: job.logText)
-                    Button("Close") { model.sheet = nil }
-                }
-                .padding(.vertical, 8)
-            case .installing(.waiting(isLate: true)) where job.route == .link:
-                MainButton(title: "Try Through Safari") { model.installThroughSafari(job) }
-                Button("Cancel", role: .cancel) { model.cancel(job) }.padding(.vertical, 8)
-            case .installing(.waiting):
-                HStack(spacing: 32) {
-                    if job.route == .link { Button("No Prompt?") { model.installThroughSafari(job) } }
-                    Button("Cancel", role: .cancel) { model.cancel(job) }
-                }
-                .padding(.vertical, 8)
-            case .installing(.sending) where isSigner:
-                Button("Cancel", role: .cancel) { model.cancel(job) }.padding(.vertical, 8)
-            case .installing(.installing) where isSigner:
-                // Gets pressed by itself the first time. Whoever comes back too early needs it again.
-                MainButton(title: "Close Signer") { InstalledApps.goHome() }
-            case .postponed:
-                MainButton(title: "Close Signer") { InstalledApps.goHome() }
-                Button("Not Now") { model.sheet = nil }.padding(.vertical, 8)
-            default:
-                MainButton(title: "Continue in Background") { model.sheet = nil }
-                Button("Cancel", role: .cancel) { model.cancel(job) }.padding(.vertical, 8)
             }
+            Button("Done") { model.sheet = nil }.padding(.vertical, 8)
+        case .signed:
+            if let signed, model.canInstall(signed.signed) {
+                MainButton(title: "Install") { model.install(signed.app) }
+            }
+            Button("Done") { model.sheet = nil }.padding(.vertical, 8)
+        case .installing(.unconfirmed), .failed:
+            if job.step == .failed(.linkRefused), job.route == .link {
+                MainButton(title: "Use Safari") { model.tryAgain(job, by: .safari) }
+            } else if case let .failed(failure) = job.step, failure.needsOtherChoices, job.appID != model.successor?.id {
+                MainButton(title: "Change and Sign Again") { model.sheet = .sign(job.appID) }
+            } else {
+                MainButton(title: "Try Again") { model.tryAgain(job) }
+            }
+            HStack(spacing: 32) {
+                if isSigner, let signed { ShareLink("Share IPA", item: model.signedCopy(of: signed.app)) }
+                ShareLink("Share Log", item: job.logText)
+                Button("Close") { model.sheet = nil }
+            }
+            .labelStyle(.titleOnly)
+            .padding(.vertical, 8)
+        case .installing(.waiting(isLate: true)) where job.route == .link:
+            MainButton(title: "Use Safari") { model.installThroughSafari(job) }
+            Button("Cancel", role: .cancel) { model.cancel(job) }.padding(.vertical, 8)
+        case .installing(.waiting):
+            HStack(spacing: 32) {
+                if job.route == .link { Button("Use Safari") { model.installThroughSafari(job) } }
+                Button("Cancel", role: .cancel) { model.cancel(job) }
+            }
+            .padding(.vertical, 8)
+        case .installing(.sending) where isSigner:
+            Button("Cancel", role: .cancel) { model.cancel(job) }.padding(.vertical, 8)
+        case .installing(.installing) where isSigner:
+            // Gets pressed by itself the first time. Whoever comes back too early needs it again.
+            MainButton(title: "Close Signer") { InstalledApps.goHome() }
+        case .postponed:
+            MainButton(title: "Close Signer") { InstalledApps.goHome() }
+            Button("Not Now") { model.sheet = nil }.padding(.vertical, 8)
+        default:
+            MainButton(title: "Continue in Background") { model.sheet = nil }
+            Button("Cancel", role: .cancel) { model.cancel(job) }.padding(.vertical, 8)
         }
-        .padding(.bottom, 8)
     }
 }
 

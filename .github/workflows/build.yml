@@ -85,10 +85,24 @@ jobs:
       - name: Tests
         run: make test
 
+  launch:
+    name: Launch
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: scripts/ci-install-xcodegen.sh
+      # Whoever updates to a version that doesn't start can't get the next one.
+      - name: Signer starts
+        run: scripts/check-launch.sh
+
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ipa, tests]
+    needs: [ipa, tests, launch]
     runs-on: ubuntu-latest
     permissions:
       contents: write

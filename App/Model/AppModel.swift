@@ -20,6 +20,9 @@ final class AppModel {
         case addApp(String)
         case addRepo(String)
         case addTweak
+        case deleteApp(UUID)
+        case deleteCertificate(UUID)
+        case removeRepo(UUID)
 
         var id: Self { self }
     }
@@ -41,7 +44,7 @@ final class AppModel {
     var certificates: [CertificateEntry]
     /// In the order in which they were added.
     var repos: [RepoEntry]
-    var downloads: [Download] = []
+    var downloads: [Download] = [] { didSet { stayAwakeForDownloads() } }
     /// The one that somebody has just typed in the address of, until the list has moved to it.
     var requested: Download.ID?
     /// Those that were stopped, and may still have something to say.
@@ -78,7 +81,7 @@ final class AppModel {
 
     init(
         folder: URL = .applicationSupportDirectory, workspace: URL = .temporaryDirectory.appending(path: "work"),
-        secrets: any SecretStore = KeychainStore(group: AppModel.itself?.identifier)
+        keys: any KeyStore = KeychainKeys(group: AppModel.itself?.keyGroup)
     ) throws {
         appStore = try RecordFolder(folder.appending(path: "Apps"))
         certificateStore = try RecordFolder(folder.appending(path: "Certificates"))
@@ -87,9 +90,12 @@ final class AppModel {
         try? FileManager.default.removeItem(at: workspace)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         self.workspace = workspace
+        Self.clearInboxes()
+        let secrets = try SealedStore(folder: folder.appending(path: "Keys"), keys: keys)
         self.secrets = secrets
 
-        let configuration = URLSessionConfiguration.background(withIdentifier: Self.downloadSession)
+        let configuration: URLSessionConfiguration = Self.downloadsByItself
+            ? .default : .background(withIdentifier: Self.downloadSession)
         configuration.sessionSendsLaunchEvents = true
         downloader = try Downloader(
             folder: .cachesDirectory.appending(path: "Downloads"), configuration: configuration
@@ -104,10 +110,8 @@ final class AppModel {
         let updates = loaded.0.records.filter { Self.isUpdate($0.origin) }
         successor = updates.first { !Self.isOutdated($0.origin) }
         for app in updates where app.id != successor?.id { try? appStore.remove(app.id) }
-        if let store = secrets as? KeychainStore {
-            let ids = certificates.map(\.id)
-            Task.detached { store.gather(ids) }
-        }
+        let ids = certificates.map(\.id)
+        Task.detached { secrets.tidy(ids) }
 
         Task { await followDownloads() }
         Task { await loadRepos() }
@@ -115,6 +119,36 @@ final class AppModel {
     }
 
     static let downloadSession = "signer.downloads"
+    /// Downloads in the background get stored for the app that is called what the signature says. When that is not the
+    /// bundle ID of this one, the files never get here.
+    private static let downloadsByItself = itself?.hasOwnIdentifier == false
+    /// Plays silence while there is something to download, if iOS does not go on without us.
+    @ObservationIgnored private var wakefulness: Task<KeepAlive, Never>?
+
+    /// Whether something would be lost if this app ended now.
+    private var isDownloadingByItself: Bool {
+        Self.downloadsByItself && downloads.contains { if case .loading = $0.state { true } else { false } }
+    }
+
+    /// Whether anything but this job still needs Signer.
+    func isBusy(besides job: Job) -> Bool {
+        isDownloadingByItself || jobs.contains { $0.isRunning && $0.id != job.id }
+    }
+
+    private func stayAwakeForDownloads() {
+        guard Self.downloadsByItself else { return }
+        let isLoading = isDownloadingByItself
+        if isLoading, wakefulness == nil {
+            wakefulness = Task {
+                let keepAlive = KeepAlive()
+                await keepAlive.start()
+                return keepAlive
+            }
+        } else if !isLoading, let old = wakefulness {
+            wakefulness = nil
+            Task { await old.value.stop() }
+        }
+    }
 
     func app(_ id: UUID) -> LibraryApp? { successor?.id == id ? successor : apps.first { $0.id == id } }
     func certificate(_ id: UUID?) -> CertificateEntry? { certificates.first { $0.id == id } }
@@ -123,9 +157,15 @@ final class AppModel {
     func name(of entry: CertificateEntry) -> String {
         let others = certificates.filter { $0.id != entry.id && $0.name == entry.name }
         guard !others.isEmpty else { return entry.name }
-        func facts(_ entry: CertificateEntry) -> [String] { [entry.profile.name, entry.scope] }
-        let known = Set(others.flatMap(facts)), added = entry.stored.added.formatted(date: .abbreviated, time: .shortened)
-        return "\(entry.name) (\(facts(entry).first { !known.contains($0) } ?? "added \(added)"))"
+        func facts(_ entry: CertificateEntry) -> [String] {
+            let day = Date.FormatStyle.dateTime.month().day()
+            return [
+                entry.profile.name, entry.scope, "added \(entry.stored.added.formatted(day))",
+                "added \(entry.stored.added.formatted(day.hour().minute()))",
+            ]
+        }
+        let known = Set(others.flatMap(facts)), own = facts(entry)
+        return "\(entry.name) (\(own.first { !known.contains($0) } ?? own[own.count - 1]))"
     }
 
     /// Shows a problem, unless it is only that somebody changed their mind.
@@ -174,7 +214,7 @@ struct CertificateEntry: Identifiable, Hashable {
     var canInstall: Bool { isUsable && profile.kind != .appStore }
 }
 
-struct RepoEntry: Identifiable {
+struct RepoEntry: Identifiable, Equatable {
     var saved: SavedRepo
     /// Nil until its file has been read.
     var repo: Repo?
@@ -184,6 +224,7 @@ struct RepoEntry: Identifiable {
 
     var id: UUID { saved.id }
     var name: String { repo?.name ?? saved.address.host() ?? "Repo" }
+    var iconURL: URL? { repo?.iconURL ?? repo?.apps.first?.iconURL }
 }
 
 struct Download: Identifiable {

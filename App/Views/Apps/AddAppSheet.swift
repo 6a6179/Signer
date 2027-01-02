@@ -15,14 +15,8 @@ struct AddAppSheet: View {
                 Section {
                     AddressField(example: "example.com/app.ipa", text: $address)
                         .submitLabel(.go).focused($isTyping).onSubmit(download)
-                } header: {
-                    Text("Address")
                 } footer: {
-                    if isWrong {
-                        Text("That's not an address. It looks like example.com/app.ipa.").foregroundStyle(.red)
-                    } else {
-                        Text("The link has to lead to the IPA itself, and not to a page about it.")
-                    }
+                    if isWrong { Text("That's not a link.").foregroundStyle(.red) }
                 }
             }
             .navigationTitle("Add from URL")
@@ -33,7 +27,7 @@ struct AddAppSheet: View {
                     .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
-        .presentationDetents([.medium])
+        .smallForm(height: 250)
         .onAppear { isTyping = address.isEmpty }
         .onChange(of: address) { isWrong = false }
     }

@@ -60,6 +60,11 @@ enum Abilities {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
+    /// For the page of an app. Nearly every one of them has these, and nobody has to think about that.
+    static func permissions(for keys: some Sequence<String>) -> [String] {
+        names(for: keys.filter { $0 != "keychain-access-groups" && $0 != "get-task-allow" })
+    }
+
     private static func name(for key: String) -> String {
         if let name = names[key] ?? families.first(where: { key.hasPrefix($0.0) })?.1 { return name }
         // Better the technical name than none.

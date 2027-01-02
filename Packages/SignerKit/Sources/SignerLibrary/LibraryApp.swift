@@ -17,6 +17,8 @@ public struct LibraryApp: Sendable, Codable, Equatable, Identifiable {
         public var size: Int64
         /// The names of the tweaks in it.
         public var tweaks: [String]?
+        /// What iOS knows this copy by. Nil for those from before there was such a thing.
+        public var tag: String?
         /// Nil until iOS confirmed that it is on the device.
         public var installed: Date?
         /// Set when its certificate was revoked and is not here any more to say so itself.
@@ -24,7 +26,7 @@ public struct LibraryApp: Sendable, Codable, Equatable, Identifiable {
 
         public init(
             date: Date, bundleID: String, name: String, version: String, certificate: UUID, expires: Date, size: Int64,
-            tweaks: [String] = []
+            tweaks: [String] = [], tag: String? = nil
         ) {
             self.date = date
             self.bundleID = bundleID
@@ -34,6 +36,7 @@ public struct LibraryApp: Sendable, Codable, Equatable, Identifiable {
             self.expires = expires
             self.size = size
             self.tweaks = tweaks
+            self.tag = tag
         }
     }
 

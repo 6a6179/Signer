@@ -24,16 +24,20 @@ struct TweaksSection: View {
                 offsets.map { app.additions.tweaks[$0].id }.forEach { model.removeTweak($0, from: app.id) }
             }
             HStack {
-                Button("Add Tweaks…", systemImage: "plus", action: add).disabled(isAdding)
+                Button("Add Tweaks", systemImage: "plus", action: add).disabled(isAdding)
                 if isAdding {
                     Spacer()
                     ProgressView()
                 }
             }
         } header: {
-            Text("Tweaks")
+            if !app.additions.tweaks.isEmpty { Text("Tweaks") }
         } footer: {
-            if !app.additions.tweaks.isEmpty { Text(TweakView.warning) }
+            if let broken = app.additions.active.first(where: { reports[$0.id]?.isBroken($0) == true }) {
+                Text("“\(broken.name)” can't be loaded. Turn it off or remove it.").foregroundStyle(.red)
+            } else if !app.additions.tweaks.isEmpty {
+                Text(TweakView.warning)
+            }
         }
     }
 }
@@ -73,7 +77,7 @@ struct TweakView: View {
     let tweakID: UUID
     @State private var report: TweakReport?
 
-    static let warning = "A tweak can see and do everything that the app can. Only add those you trust."
+    static let warning = "Only add tweaks you trust."
 
     var body: some View {
         if let app = model.app(appID), let tweak = app.additions.tweaks.first(where: { $0.id == tweakID }) {
@@ -87,24 +91,14 @@ struct TweakView: View {
                         }
                         ForEach(report.findings, id: \.self) { Text($0.text(for: app.summary.bundleID)) }
                     }
-                } footer: {
-                    Text("This is an estimate. Only trying it shows whether it works.")
                 }
 
                 Section {
                     Toggle("Use This Tweak", isOn: Binding { !app.additions.paused.contains(tweak.id) } set: { isOn in
                         model.change(appID) { if isOn { $0.paused.remove(tweak.id) } else { $0.paused.insert(tweak.id) } }
                     })
-                } footer: {
-                    Text("Changes count from the next time you sign the app.")
-                }
-
-                Section("Details") {
                     if let version = tweak.version { LabeledContent("Version", value: version) }
-                    ForEach(tweak.libraries, id: \.self) { LabeledContent("Loads", value: $0) }
-                    ForEach(tweak.targets, id: \.self) { LabeledContent("Made for", value: $0) }
                 }
-                .textSelection(.enabled)
 
                 Section {
                     Button("Remove Tweak", systemImage: "trash", role: .destructive) {
@@ -114,6 +108,7 @@ struct TweakView: View {
                     .foregroundStyle(.red)
                 }
             }
+            .contentMargins(.top, 8, for: .scrollContent)
             .navigationTitle(tweak.name)
             .navigationBarTitleDisplayMode(.inline)
             .task { report = await model.reports(for: app)[tweak.id] }
@@ -143,17 +138,19 @@ struct AddTweakSheet: View {
                             .tint(.primary)
                         }
                     } header: {
-                        Text("Which app gets \(model.tweakOffers.map { "“\($0.tweak.name)”" }.formatted())?").textCase(nil)
-                    } footer: {
-                        Text(TweakView.warning)
+                        // Not below the list, where it is out of sight as soon as there are a few apps.
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Which app gets \(model.tweakOffers.map { "“\($0.tweak.name)”" }.formatted())?")
+                            Text(TweakView.warning).font(.footnote).fontWeight(.regular)
+                        }
                     }
                 }
             }
             .overlay {
                 if apps.isEmpty {
                     ContentUnavailableView(
-                        "No Apps Yet", systemImage: "square.stack.3d.up",
-                        description: Text("A tweak changes an app, so add the app first. Then open the tweak again.")
+                        "No Apps", systemImage: "square.stack.3d.up",
+                        description: Text("Add the app first, then open the tweak again.")
                     )
                 }
             }
@@ -164,8 +161,10 @@ struct AddTweakSheet: View {
         .onDisappear { model.withdrawOffers() }
     }
 
-    /// Those that can be signed at all.
-    private var apps: [LibraryApp] { model.apps.filter { $0.obstacle == nil } }
+    /// Those that can be signed at all. Signer is not meant for this, and can still get some in its own sheet.
+    private var apps: [LibraryApp] {
+        model.apps.filter { $0.obstacle == nil && $0.summary.bundleID != Bundle.main.bundleIdentifier }
+    }
 
     private func isMeant(_ app: LibraryApp) -> Bool {
         model.tweakOffers.contains { $0.tweak.targets.contains(app.summary.bundleID) }
@@ -178,6 +177,18 @@ struct AddTweakSheet: View {
         } catch {
             dismiss()
             model.show(error)
+        }
+    }
+}
+
+extension TweakReport {
+    /// Whether the app cannot even be signed with it, because iOS would not load what it consists of.
+    func isBroken(_ tweak: Tweak) -> Bool {
+        findings.contains {
+            switch $0 {
+            case let .damaged(name), let .wrongKind(name), let .encrypted(name): tweak.libraries.contains(name)
+            default: false
+            }
         }
     }
 }
@@ -218,18 +229,18 @@ private extension TweakReport.Finding {
         switch self {
         case let .damaged(name): "\(name) is damaged."
         case let .wrongKind(name): "\(name) wasn't made for iPhones."
-        case let .encrypted(name): "\(name) is encrypted, so only its developer can use it."
+        case let .encrypted(name): "\(name) is encrypted."
         case let .missing(names):
-            "It needs \(names.map(Self.plain).formatted()), and nothing here has \(names.count == 1 ? "that" : "those"). If there's a package with \(names.count == 1 ? "it" : "them"), add it too."
+            "Needs \(names.map(Self.plain).formatted()). Add \(names.count == 1 ? "it" : "them") too."
         case .hooksFunctions:
-            "It changes C functions. Signer can do that for functions of iOS, but not for those inside of the app."
+            "Hooks C functions. That works for those of iOS, but not for the app's own."
         case .changesCode:
-            "It rewrites code while the app runs. iOS doesn't allow that, so this part of it does nothing."
+            "Patches code at runtime, which iOS blocks."
         case let .replaced(name, other, _):
-            "“\(other)” comes with another \(Self.plain(name)), and the app only gets that one. The tweak further up in the list wins."
-        case .onlyLibraries: "Nothing in it runs in an app by itself. It only has libraries that other tweaks can use."
+            "“\(other)” has its own \(Self.plain(name)) and wins, because it's further up."
+        case .onlyLibraries: "Only has libraries for other tweaks."
         case let .madeFor(targets):
-            "It was made for \(targets.count > 3 ? "\(targets.count) other apps" : targets.formatted()). This app is \(bundleID)."
+            "Made for \(targets.count > 3 ? "\(targets.count) other apps" : targets.formatted()), not \(bundleID)."
         }
     }
 }

@@ -4,6 +4,9 @@ import SwiftUI
 
 /// The icon of an app, in the shape iOS gives them.
 struct AppIcon: View {
+    /// For the top of a page.
+    static let large: CGFloat = 110
+
     /// On this device or in a repo.
     let url: URL?
     var size: CGFloat = 60

@@ -80,8 +80,9 @@ targets:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleTypeRole: Viewer
             CFBundleURLSchemes: [signer]
-        # Files are read where they are and copied by the app, which costs no space on the same disk.
-        LSSupportsOpeningDocumentsInPlace: true
+        # iOS makes a copy of everything that somebody opens in Signer. It does not let an app read a file where it is when
+        # the app ID in the signature is another one than the bundle ID, as it is with a certificate for one app.
+        LSSupportsOpeningDocumentsInPlace: false
         CFBundleDocumentTypes:
           - CFBundleTypeName: iOS App
             CFBundleTypeRole: Viewer

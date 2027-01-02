@@ -9,6 +9,8 @@ public struct AppChanges: Sendable, Equatable, Codable {
     public var version: String?
     public var removesExtensions = false
     public var removesWatchApp = false
+    /// Nil is no. Records from before this was a choice do not have it.
+    public var removesClips: Bool?
 
     public init(bundleID: String? = nil, name: String? = nil, version: String? = nil) {
         self.bundleID = bundleID
@@ -18,6 +20,25 @@ public struct AppChanges: Sendable, Equatable, Codable {
 
     public enum Problem: Error, Equatable {
         case invalidBundleID(String)
+    }
+
+    /// A name for one signed copy of an app, in the form of a type of file that the app says it knows.
+    ///
+    /// iOS does not tell others whether an app is installed, but it does tell them which types of files there are. So this
+    /// one is known from the moment on that the copy is installed. No file is ever of that type.
+    public static func newTag() -> String { tagPrefix + UUID().uuidString.lowercased() }
+
+    private static let tagPrefix = "cat.string.signer.copy."
+
+    private static func add(_ tag: String, to info: inout [String: PropertyList]) {
+        // Somebody can have signed the app with Signer before.
+        let others = (info["UTExportedTypeDeclarations"]?.arrayValue ?? []).filter {
+            $0.dictionaryValue?["UTTypeIdentifier"]?.stringValue?.hasPrefix(tagPrefix) != true
+        }
+        info["UTExportedTypeDeclarations"] = .array(others + [.dictionary([
+            "UTTypeIdentifier": .string(tag), "UTTypeDescription": .string("Signed with Signer"),
+            "UTTypeConformsTo": .array([]), "UTTypeTagSpecification": .dictionary([:]),
+        ])])
     }
 
     public static let longestBundleID = 155
@@ -39,7 +60,7 @@ public struct AppChanges: Sendable, Equatable, Codable {
     }
 
     /// Changes the unpacked app, and clears away what is left of its old signature. Gives back what is there now.
-    public func apply(to app: AppBundle) throws -> AppBundle {
+    public func apply(to app: AppBundle, tag: String? = nil) throws -> AppBundle {
         if let bundleID, !Self.isValid(bundleID: bundleID) { throw Problem.invalidBundleID(bundleID) }
         let files = FileManager.default
         func remove(_ path: String) throws {
@@ -55,8 +76,8 @@ public struct AppChanges: Sendable, Equatable, Codable {
                 try remove(part.path)
             }
             try remove("Extensions")
-            try remove("AppClips")
         }
+        if removesExtensions || removesClips == true { try remove("AppClips") }
         if removesWatchApp {
             try remove("Watch")
             try remove("com.apple.WatchPlaceholder")
@@ -78,6 +99,7 @@ public struct AppChanges: Sendable, Equatable, Codable {
         if let version { app.parts[app.parts.count - 1].info["CFBundleShortVersionString"] = .string(version) }
         // Apple cuts apps down to one model of phone and notes it here. On any other one iOS then refuses to install.
         app.parts[app.parts.count - 1].info["UISupportedDevices"] = nil
+        if let tag { Self.add(tag, to: &app.parts[app.parts.count - 1].info) }
 
         for part in app.parts where part.info != before[part.path] {
             try PropertyListSerialization.data(

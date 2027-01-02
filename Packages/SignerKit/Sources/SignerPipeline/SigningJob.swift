@@ -67,6 +67,8 @@ public struct SigningJob: Sendable {
         public var version: String
         /// What each program may do now, by its path in the app.
         public var plans: [String: EntitlementPlan]
+        /// What this copy can be told by from others, once it is installed.
+        public var tag: String
     }
 
     public var ipa: URL
@@ -99,7 +101,7 @@ public struct SigningJob: Sendable {
         guard profile.certificates.contains(identity.certificate.encoded) else { throw .certificateNotInProfile }
         guard date < identity.certificate.expires else { throw .certificateExpired(identity.certificate.expires) }
         guard date < profile.expires else { throw .profileExpired(profile.expires) }
-        for bundleID in bundleIDs where !profile.covers(bundleID) {
+        for bundleID in bundleIDs where !profile.signs(bundleID) {
             throw .profileDoesNotCover(bundleID: bundleID, pattern: profile.bundleIDPattern)
         }
     }
@@ -133,7 +135,8 @@ public struct SigningJob: Sendable {
         )
         let original = try AppBundle(folder: unpacked)
         if let obstacle = original.main.obstacle { throw Problem.cannotRun(obstacle) }
-        var app = try changes.apply(to: original)
+        let tag = AppChanges.newTag()
+        var app = try changes.apply(to: original, tag: tag)
         let programs = app.parts.filter(\.isProgram)
         try Self.check(identity: identity, profile: profile, bundleIDs: programs.map(\.bundleID))
 
@@ -144,9 +147,14 @@ public struct SigningJob: Sendable {
                 signer: signer
             )
         }
-        // Every program is in the group that is named after its identifier, whatever its entitlements say.
+        // Every program is in the group that is named after its identifier, whatever its entitlements say. With a profile
+        // for one app that can be Signer's, no matter what the program calls itself.
         let isReplacement = signer?.isReplaced(by: app.main.bundleID, with: profile) == true
-        for part in programs where !(isReplacement && part.path.isEmpty) {
+        for part in programs where signer?.isImitated(by: part.bundleID) == true {
+            throw Problem.posesAsSigner(bundleID: part.bundleID)
+        }
+        // Extensions of the next version of Signer are Signer's own, and such a profile has nothing else to call them.
+        for part in programs where !(isReplacement && (part.path.isEmpty || profile.isForOneApp)) {
             guard let identifier = plans[part.path]?.identifier,
                   signer?.ownGroups.contains(identifier) == true else { continue }
             throw Problem.posesAsSigner(bundleID: part.bundleID)
@@ -172,7 +180,7 @@ public struct SigningJob: Sendable {
         let versions = ["CFBundleShortVersionString", "CFBundleVersion"].compactMap { app.main.info[$0]?.stringValue }
         return Result(
             ipa: output, bundleID: app.main.bundleID, name: app.main.name,
-            version: (versions.first ?? "1").cut(to: 300), plans: plans
+            version: (versions.first ?? "1").cut(to: 300), plans: plans, tag: tag
         )
     }
 

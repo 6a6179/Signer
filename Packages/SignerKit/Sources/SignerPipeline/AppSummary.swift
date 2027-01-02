@@ -20,6 +20,9 @@ public struct AppSummary: Sendable, Codable, Equatable {
         public var name: String
         /// Nil when it came without a signature.
         public var entitlements: [String: PropertyList]?
+
+        /// A small app for the App Store to show before somebody gets the real one.
+        var isClip: Bool { path.path(in: "AppClips") != nil }
     }
 
     public var bundleID: String

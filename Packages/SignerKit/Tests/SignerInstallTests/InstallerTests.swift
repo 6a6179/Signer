@@ -9,7 +9,9 @@ struct InstallerTests {
     private final class Phone: Sendable {
         struct State {
             var record: InstalledApps.Record?
-            var progress: Double?
+            var progress: InstallProgress?
+            var tags: Set<String> = []
+            var notes: [String] = []
             var steps: [Installer.Step] = []
         }
 
@@ -31,6 +33,7 @@ struct InstallerTests {
                 open: { url in await self.answer(self, url) },
                 record: { _ in self.state.withLock { $0.record } },
                 progress: { _ in self.state.withLock { $0.progress } },
+                isInstalled: { tag in self.state.withLock { $0.tags.contains(tag) } },
                 checkManifest: { _ throws(Manifest.Problem) in if let manifest { throw manifest } }
             ), patience: patience)
         }
@@ -56,7 +59,9 @@ struct InstallerTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appending(path: "app.ipa")
         try Self.contents.write(to: file)
-        try await installer.install(file, as: Self.item, by: route) { phone.note($0) }
+        try await installer.install(file, as: Self.item, tag: "tag", by: route) { text in
+            phone.state.withLock { $0.notes.append(text) }
+        } report: { phone.note($0) }
     }
 
     private static func record(_ path: String) -> InstalledApps.Record {
@@ -66,15 +71,30 @@ struct InstallerTests {
         return record
     }
 
-    @Test func installs() async throws {
+    /// What iOS says about other apps on a real device: that they are not there.
+    private static let secrecy = { var record = InstalledApps.Record(); record.isInstalled = false; return record }()
+
+    struct Ending: Sendable {
+        var record: InstalledApps.Record?
+        var progress: InstallProgress?
+        var tags: Set<String> = []
+    }
+
+    /// Each of these is enough, and a copy in a new folder only counts once iOS is no longer at it.
+    @Test(arguments: [
+        Ending(record: secrecy, progress: .over(1)), Ending(record: secrecy, tags: ["tag"]),
+        Ending(progress: .over(0.9), tags: ["tag"]), Ending(progress: .running(0.9), tags: ["tag"]),
+        Ending(record: record("/new")),
+    ])
+    func installs(ending: Ending) async throws {
         let phone = Phone(Self.record("/old")) { phone, link in
             Task {
+                phone.state.withLock { $0.progress = .running(0.1) }
                 #expect(await phone.download(link) == Self.contents)
-                phone.state.withLock { $0.progress = 0.7; $0.record = Self.record("/new") }
+                phone.state.withLock { $0.progress = .running(0.7); $0.record = ending.record }
                 try await Task.sleep(for: .milliseconds(60))
-                // A new folder is not enough as long as iOS is still at it.
                 #expect(!phone.steps.contains(.installed))
-                phone.state.withLock { $0.progress = nil }
+                phone.state.withLock { $0.progress = ending.progress; $0.tags = ending.tags }
             }
             return true
         }
@@ -83,16 +103,51 @@ struct InstallerTests {
         #expect(phone.steps.suffix(2) == [.installing, .installed])
     }
 
-    /// The old copy is still there, or iOS will not say anything at all. Neither is a success.
-    @Test(arguments: [InstallerTests.record("/old"), nil])
-    func neverClaimsWhatIOSDidNotSay(record: InstalledApps.Record?) async throws {
+    /// The old copy is still there, iOS says nothing, it ended too early or is stuck. None of that is a success.
+    @Test(arguments: [
+        Ending(record: record("/old")), Ending(), Ending(record: secrecy, progress: .over(0)),
+        Ending(record: secrecy, progress: .over(0.95)), Ending(progress: .running(0.9)), Ending(progress: .running(1)),
+    ])
+    func neverClaimsWhatIOSDidNotSay(ending: Ending) async throws {
+        let record = ending.record, progress = ending.progress
         let phone = Phone(record) { phone, link in
+            Task {
+                phone.state.withLock { $0.progress = progress == nil ? nil : .running(0.1) }
+                _ = await phone.download(link)
+                phone.state.withLock { $0.progress = progress }
+            }
+            return true
+        }
+        try await run(phone.installer(.init(
+            forTheRest: .milliseconds(100), forASurprise: .milliseconds(50)
+        )), phone)
+        #expect(phone.steps.last == .unconfirmed)
+        #expect(!phone.steps.contains(.installed))
+        #expect(phone.state.withLock { $0.notes.last }?.contains("this copy isn't there") == true)
+    }
+
+    /// The same copy again, or an install by somebody else that was over before this one began.
+    @Test func knowsOldNewsWhenItSeesThem() async throws {
+        let phone = Phone { phone, link in
             Task { _ = await phone.download(link) }
             return true
         }
+        phone.state.withLock { $0.tags = ["tag"]; $0.progress = .over(1) }
         try await run(phone.installer(.init(forTheRest: .milliseconds(100))), phone)
         #expect(phone.steps.last == .unconfirmed)
-        #expect(!phone.steps.contains(.installed))
+    }
+
+    /// iOS takes its progress away at the end. What it said last is still in the one from before.
+    @Test func remembersTheLastWord() {
+        let watch = InstallWatch(), progress = Progress(totalUnitCount: 100)
+        #expect(watch.look(nil) == nil)
+        progress.completedUnitCount = 60
+        #expect(watch.look(progress) == .running(0.6))
+        progress.completedUnitCount = 100
+        #expect(watch.look(nil) == .over(1) && watch.look(nil)?.isComplete == true)
+        progress.completedUnitCount = 0
+        #expect(watch.look(nil) == .over(0) && watch.look(nil)?.isComplete == false)
+        #expect(InstallWatch().look(nil) == nil && InstallProgress.running(1).isComplete == false)
     }
 
     /// Something else may install the same app while nobody has accepted our prompt.

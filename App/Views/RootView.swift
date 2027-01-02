@@ -23,6 +23,9 @@ struct RootView: View {
                 case let .addApp(address): AddAppSheet(address: address)
                 case let .addRepo(address): AddRepoSheet(address: address)
                 case .addTweak: AddTweakSheet()
+                case let .deleteApp(id): DeleteAppSheet(id: id)
+                case let .deleteCertificate(id): DeleteCertificateSheet(id: id)
+                case let .removeRepo(id): RemoveRepoSheet(id: id)
                 }
             }
             // A sheet that is about to close stays when the next one is of the same kind, and would keep its texts.

@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Preferences.manifestServiceKey) private var manifestService = ""
+    @State private var space: Int64 = 0
 
     var body: some View {
         NavigationStack {
@@ -19,46 +20,34 @@ struct SettingsView: View {
                 } footer: {
                     Text(
                         isUsable
-                            ? "iOS only installs apps that a web server describes. This service does that, and sees the name, bundle ID and version of what you install. It never sees the app, your certificate or your password."
-                            : "This has to be a plain address that starts with https. Until it is, Signer uses the usual service."
+                            ? "Gets the name, bundle ID and version of apps you install." : "Not an https address. Using the default."
                     )
                 }
 
                 Section {
-                    LabeledContent("Apps", value: space.formatted(.byteCount(style: .file)))
-                } header: {
-                    Text("Storage")
+                    LabeledContent("Storage Used", value: space.formatted(.byteCount(style: .file)))
+                    NavigationLink("Licences") { LicencesView() }
+                    Link(destination: AppVersion.sourceCode) {
+                        LabeledContent {
+                            Text(AppVersion.current.commit).foregroundStyle(Color.secondary)
+                        } label: {
+                            Text("Source Code").foregroundStyle(.tint)
+                        }
+                    }
                 } footer: {
                     if model.unreadable > 0 {
-                        Text(
-                            "\(model.unreadable.of("thing", "things")) on this device couldn't be read. Signer left everything as it was."
-                        )
+                        Text("\(model.unreadable.of("item", "items")) couldn't be read.")
                     }
-                }
-
-                Section {
-                    NavigationLink("Install Test") { InstallTestView() }
-                } header: {
-                    Text("Help")
-                } footer: {
-                    Text("Installs an app that's signed already and writes down every step.")
-                }
-
-                Section("About") {
-                    LabeledContent("Version", value: AppVersion.current.text)
-                    LabeledContent("Commit", value: AppVersion.current.commit)
-                    NavigationLink("Licences") { LicencesView() }
-                    Link("Source Code", destination: AppVersion.sourceCode)
                 }
             }
             .navigationTitle("Settings")
             .refreshable { await model.lookForNewVersion() }
         }
         .task { await model.lookForNewVersion(olderThan: 600) }
+        .task(id: model.apps) { space = model.apps.reduce(0) { $0 + model.size(of: $1) } }
     }
 
     private var isUsable: Bool { manifestService.isEmpty || Preferences.manifestService(manifestService) != nil }
-    private var space: Int64 { model.apps.reduce(0) { $0 + $1.size + ($1.signed?.size ?? 0) } }
 }
 
 /// Signer itself, with the button that puts the next version in its place.
@@ -87,7 +76,7 @@ private struct SignerSection: View {
             }
         }
         .alert("Signer Can't Update Itself", isPresented: $isStuck) {
-            Button("Add a Certificate…") { model.sheet = .addCertificate }
+            Button("Add Certificate") { model.sheet = .addCertificate }
             Button("Open Release Page") { openURL(AppVersion.releasePage) }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -109,9 +98,9 @@ private struct SignerSection: View {
             let isLater = version.version == AppVersion.current.number
             return "Version \(version.version)\(isLater ? " (\(version.build ?? ""))" : "") is available"
         }
-        if model.releases.hasFailed { return "Couldn't look for updates. Pull down to try again." }
+        if model.releases.hasFailed { return "Couldn't check for updates" }
         guard let app = model.releases.app else {
-            return model.releases.checked == nil ? "Looking for updates" : "No update found"
+            return model.releases.checked == nil ? "Checking for updates…" : "No update found"
         }
         guard case let .needs(system) = app.obstacle(on: AppModel.system) else { return "Up to date" }
         return "Version \(app.versions[0].version) needs iOS \(system)"
@@ -131,16 +120,20 @@ private struct SignerSection: View {
 /// Signer's own licence and those of what it is made of.
 private struct LicencesView: View {
     var body: some View {
-        ScrollView {
-            Text(text).font(.footnote).textSelection(.enabled).padding()
+        List(Licence.all) { licence in
+            NavigationLink {
+                ScrollView {
+                    Text(licence.text).font(.footnote).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding()
+                }
+                .navigationTitle(licence.name)
+                .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                LabeledContent(licence.name, value: licence.kind)
+            }
         }
+        .contentMargins(.top, 8, for: .scrollContent)
         .navigationTitle("Licences")
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var text: String {
-        ["THIRD_PARTY_NOTICES.md", "LICENSE"].compactMap { name in
-            Bundle.main.url(forResource: name, withExtension: nil).flatMap { try? String(contentsOf: $0, encoding: .utf8) }
-        }.joined(separator: "\n\n")
     }
 }

@@ -20,6 +20,18 @@ public struct RecordFolder<Record: Codable & Sendable & Identifiable>: Sendable 
         folder.appending(path: id.uuidString, directoryHint: .isDirectory).appending(path: name)
     }
 
+    /// How many bytes there are in all the files of a record.
+    public func size(of id: UUID) -> Int64 {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
+        let files = FileManager.default.enumerator(
+            at: folder.appending(path: id.uuidString, directoryHint: .isDirectory), includingPropertiesForKeys: Array(keys)
+        )
+        return (files?.compactMap { $0 as? URL } ?? []).reduce(0) { sum, file in
+            let values = try? file.resourceValues(forKeys: keys)
+            return sum + Int64(values?.isRegularFile == true ? values?.fileSize ?? 0 : 0)
+        }
+    }
+
     private func note(of id: UUID) -> URL { file("record.json", of: id) }
 
     /// Everything there is, and how many records could not be read. Clears away what an interrupted change left behind.

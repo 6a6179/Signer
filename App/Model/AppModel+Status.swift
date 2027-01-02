@@ -9,6 +9,17 @@ extension AppModel {
     enum NextStep {
         case update(RepoEntry, Repo.App, Repo.Version)
         case sign, install, open
+
+        enum Kind { case update, sign, install, open }
+
+        var kind: Kind {
+            switch self {
+            case .update: .update
+            case .sign: .sign
+            case .install: .install
+            case .open: .open
+            }
+        }
     }
 
     /// Nil when nobody can do anything with it.

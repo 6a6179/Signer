@@ -1,23 +1,27 @@
 import SignerCore
 
 public extension AppChanges {
-    /// These changes, and on top of them what it takes for a profile to cover the app and everything in it.
+    /// These changes, and on top of them what it takes to sign the app and everything in it with a profile.
     ///
-    /// Many profiles are for a single bundle ID. The app then has to take that one, and its extensions have to go,
-    /// because they need IDs of their own.
+    /// With a profile for one app, everything keeps its bundle ID and gets the same identifier. Two things do not put up
+    /// with that: app clips, whose identifier has to start with the one of the app, and watch apps, which are for another
+    /// device and need a profile of their own.
     func fitting(_ profile: ProvisioningProfile, _ app: AppSummary) -> AppChanges {
         var changes = self
         let wanted = bundleID ?? app.bundleID
-        if !profile.covers(wanted) {
+        if !profile.signs(wanted) {
             // `com.company.*` leaves room for the last part of the old name.
             let pattern = profile.bundleIDPattern, last = wanted.split(separator: ".").last ?? "app"
             let name = last.unicodeScalars.map { AppChanges.isAllowed($0) ? String($0) : "-" }.joined()
-            changes.bundleID = profile.isWildcard
-                ? String((pattern.dropLast() + name).prefix(AppChanges.longestBundleID)) : pattern
+            changes.bundleID = String((pattern.dropLast() + name).prefix(AppChanges.longestBundleID))
         }
         let names = changes.bundleIDs(of: app.parts.map { ($0.path, $0.bundleID) })
         func isCovered(_ kind: AppSummary.Part.Kind) -> Bool {
-            app.parts.allSatisfy { $0.kind != kind || profile.covers(names[$0.path] ?? "") }
+            app.parts.allSatisfy { $0.kind != kind || profile.signs(names[$0.path] ?? "") }
+        }
+        if profile.isForOneApp {
+            if app.hasWatchApp { changes.removesWatchApp = true }
+            if app.parts.contains(where: \.isClip) { changes.removesClips = true }
         }
         if !isCovered(.appExtension) { changes.removesExtensions = true }
         if !isCovered(.watchApp) { changes.removesWatchApp = true }
@@ -31,7 +35,7 @@ public struct SigningPreview: Sendable, Equatable {
     public var lost: [String]
     /// False when the app came without a signature, so that nobody can say what it needs.
     public var isKnown: Bool
-    /// Bundle IDs that the profile does not cover. iOS does not install the app as long as there are any.
+    /// Bundle IDs that the profile is not for. iOS does not install the app as long as there are any.
     public var uncovered: [String]
 
     public init(_ app: AppSummary, _ changes: AppChanges, _ profile: ProvisioningProfile) {
@@ -39,7 +43,7 @@ public struct SigningPreview: Sendable, Equatable {
         let parts = app.parts.filter { part in
             switch part.kind {
             case .app: true
-            case .appExtension: !changes.removesExtensions
+            case .appExtension: !changes.removesExtensions && !(part.isClip && changes.removesClips == true)
             case .watchApp: !changes.removesWatchApp
             }
         }
@@ -48,7 +52,7 @@ public struct SigningPreview: Sendable, Equatable {
         uncovered = []
         for part in parts {
             let bundleID = names[part.path] ?? ""
-            if !profile.covers(bundleID) { uncovered.append(bundleID) }
+            if !profile.signs(bundleID) { uncovered.append(bundleID) }
             lost.formUnion(EntitlementPlan(
                 requested: part.entitlements, profile: profile, bundleID: bundleID, mainBundleID: main
             ).lost)

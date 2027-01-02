@@ -38,7 +38,7 @@ extension AppModel {
         defer { arrivingTweaks[id, default: 0] -= 1 }
         for url in urls {
             do {
-                let copy = try await IncomingFile.copy(url, into: workspace.appending(path: "Inbox"))
+                let copy = try await receive(url)
                 defer { try? FileManager.default.removeItem(at: copy) }
                 guard [.library, .debianPackage].contains(IncomingFile(copy)) else {
                     throw Failure.notATweak(url.lastPathComponent)

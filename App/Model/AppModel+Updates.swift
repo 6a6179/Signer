@@ -25,7 +25,7 @@ extension AppModel {
     /// Signer as it was signed for this device. Nil when its signature does not say.
     static let itself = InstalledCopy(.main)
     /// What it was signed with. Nil in the simulator.
-    private static let ownProfile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+    static let ownProfile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
         .flatMap { try? Data(contentsOf: $0) }.flatMap { try? ProvisioningProfile(file: $0) }
 
     /// Stands for a repo in downloads of the next version. Somebody can have added the real one, like any other.
@@ -70,6 +70,13 @@ extension AppModel {
         return itself.isReplaced(by: bundleID, with: profile)
     }
 
+    /// Whether nothing but Signer can be signed with a profile. That is so when Signer has the app ID of a profile for one
+    /// app all to itself, because every other app would get that as well.
+    func isTaken(_ profile: ProvisioningProfile) -> Bool {
+        guard let itself = Self.itself, profile.isForOneApp else { return false }
+        return itself.ownGroups.contains(profile.identifier(for: ""))
+    }
+
     func replacesItself(_ signed: LibraryApp.Signed) -> Bool {
         replacesItself(signed.bundleID, with: certificate(signed.certificate)?.profile)
     }
@@ -83,7 +90,7 @@ extension AppModel {
             return (profile.reaches(devicesOf: own) ? 0 : 2) + (profile.asksForMore(than: own) ? 1 : 0)
         }
         return certificates
-            .filter { $0.profile.covers(bundleID) && replacesItself(bundleID, with: $0.profile) }
+            .filter { $0.profile.signs(bundleID) && replacesItself(bundleID, with: $0.profile) }
             .sorted { (flaws($0.profile), $1.expires) < (flaws($1.profile), $0.expires) }
     }
 
@@ -92,12 +99,10 @@ extension AppModel {
     /// Why Signer cannot get its next version by itself.
     var updateObstacle: String? {
         guard ownCertificate == nil else { return nil }
-        let rule = "iOS only takes a new version of Signer from the developer who signed this one. "
-        let way = ", or install the new version the way you installed this one."
         guard let old = ownCertificates.first else {
-            return rule + "None of your certificates fits. Add the .p12 and the profile that Signer was signed with" + way
+            return "Add the certificate that Signer was signed with, or install the new version by hand."
         }
-        return rule + "Your certificate from them is no good for that any more (\(old.standingText)). Add a new one" + way
+        return "The certificate that Signer was signed with no longer works (\(old.standingText)). Add a new one, or install the new version by hand."
     }
 
     /// Gets the newest version, signs it and hands it to iOS, as far as that has not happened yet.
@@ -156,7 +161,7 @@ extension AppModel {
         keepAlive.stop()
         var hasLeft = false
         while job.step == .installing(.installing) {
-            if jobs.contains(where: { $0.isRunning && $0.id != job.id }) {
+            if isBusy(besides: job) {
                 // They would never get their turn. And as long as they are at work, there is nothing to wait for here.
                 job.step = .postponed
                 job.installing?.cancel()

@@ -40,6 +40,7 @@ private struct SignForm: View {
     /// The team that signed the copy that is on this device already, when that is known.
     @State private var installedTeam: String?
     @AppStorage("certificate") private var lastCertificate = ""
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(app: LibraryApp) {
         self.app = app
@@ -77,21 +78,24 @@ private struct SignForm: View {
                 options(changes, entry)
             }
         }
+        .contentMargins(.top, 8, for: .scrollContent)
+        .listSectionSpacing(.compact)
         .bottomBar {
             if obstacle == nil {
                 VStack(spacing: 4) {
                     MainButton(title: "Sign & Install") { sign(entry, installs: true) }.disabled(entry?.canInstall != true)
-                    Button("Only Sign") { sign(entry, installs: false) }.font(.subheadline).padding(.bottom, 8)
+                    Button("Sign Only") { sign(entry, installs: false) }.font(.subheadline).padding(.bottom, 8)
                 }
-                .disabled(entry?.isUsable != true || !isValid || isAddingTweaks)
+                .disabled(
+                    entry?.isUsable != true || !isValid || isAddingTweaks || isRefused(changes, entry) || hasBrokenTweak
+                )
             }
         }
-        .sheet(isPresented: $isAddingCertificate) { AddCertificateSheet() }
-        .fileImporter(
-            isPresented: $isChoosingTweaks, allowedContentTypes: [.deb, .data, .framework, .directory],
-            allowsMultipleSelection: true
-        ) { result in
-            guard case let .success(urls) = result else { return }
+        // Whoever adds one here wants to sign with it.
+        .sheet(isPresented: $isAddingCertificate) { AddCertificateSheet { chosen = $0 } }
+        .filePicker(
+            isPresented: $isChoosingTweaks, types: [.deb, .data], folders: [.framework, .directory], allowsMany: true
+        ) { urls in
             Task { await model.addTweaks(urls, to: app.id) }
         }
         .task(id: app.additions) { reports = await model.reports(for: app) }
@@ -101,7 +105,18 @@ private struct SignForm: View {
         }
     }
 
+    /// Signing would end with an error. Anything else that a report says is only an estimate.
+    private var hasBrokenTweak: Bool { app.additions.active.contains { reports[$0.id]?.isBroken($0) == true } }
+
     private var isValid: Bool { wishes.bundleID.map(AppChanges.isValid) ?? true }
+
+    /// Whether it would be too close to Signer with this certificate.
+    private func isRefused(_ changes: AppChanges, _ entry: CertificateEntry?) -> Bool {
+        let bundleID = changes.bundleID ?? app.summary.bundleID
+        if AppModel.itself?.isImitated(by: bundleID) == true { return true }
+        guard let entry, model.isTaken(entry.profile) else { return false }
+        return !model.replacesItself(bundleID, with: entry.profile)
+    }
 
     private func sign(_ entry: CertificateEntry?, installs: Bool) {
         // Another IPA can have taken its place just now. What it says on the screen is still about the old one.
@@ -118,14 +133,29 @@ private struct SignForm: View {
 
     private func certificateSection(_ entry: CertificateEntry?) -> some View {
         Section {
-            if model.certificates.count > 1 {
-                Picker("Certificate", selection: Binding { entry?.id } set: { chosen = $0 }) {
-                    ForEach(model.certificates) { Text(model.name(of: $0)).tag($0.id as UUID?) }
+            if let entry {
+                // A picker of its own puts longer names below its title, and there they line up with nothing.
+                Menu {
+                    Picker("Certificate", selection: Binding { entry.id } set: { chosen = $0 }) {
+                        ForEach(model.certificates) { Text(model.name(of: $0)).tag($0.id) }
+                    }
+                    .pickerStyle(.inline)
+                    Button("Add Certificate", systemImage: "plus") { isAddingCertificate = true }
+                } label: {
+                    HStack(spacing: 6) {
+                        let layout = typeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
+                        layout {
+                            Text("Certificate").foregroundStyle(Color.primary).layoutPriority(1)
+                            Text(model.name(of: entry)).lineLimit(1).truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
+                        }
+                        Image(systemName: "chevron.up.chevron.down").font(.footnote)
+                    }
+                    .foregroundStyle(Color.secondary)
                 }
-            } else if let entry {
-                LabeledContent("Certificate", value: entry.name)
             } else {
-                Button("Add a Certificate…", systemImage: "checkmark.seal") { isAddingCertificate = true }
+                Button("Add Certificate", systemImage: "checkmark.seal") { isAddingCertificate = true }
             }
         } footer: {
             if let entry, !entry.canInstall || entry.daysLeft < 7 {
@@ -145,45 +175,47 @@ private struct SignForm: View {
                     ForEach(lost, id: \.self) { Text($0).foregroundStyle(.secondary) }
                 } label: {
                     Label {
-                        Text("\(lost.count.of("thing", "things")) won't work")
+                        Text("\(lost.count.of("feature", "features")) won't work")
                     } icon: {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
                 }
             }
-            if bundleID == Bundle.main.bundleIdentifier {
-                let way = entry.profile.isWildcard ? "another bundle ID" : "another certificate"
+            if isRefused(changes, entry) {
+                Label {
+                    Text(
+                        model.isTaken(entry.profile)
+                            ? "Signer uses the app ID of this certificate itself. \(Failure.ownID)"
+                            : "Too close to Signer's own bundle ID. Use another one."
+                    )
+                } icon: {
+                    Image(systemName: "exclamationmark.shield").foregroundStyle(.red)
+                }
+            } else if bundleID == Bundle.main.bundleIdentifier {
+                let way = model.isTaken(entry.profile) ? "another certificate" : "another bundle ID"
                 let isReplacement = model.replacesItself(bundleID, with: entry.profile)
                 Label {
                     Text(
                         isReplacement
-                            ? "This replaces Signer, and gets your certificates and everything else in it. Only go on if it's a new version of Signer. Any other app needs \(way)."
-                            : "This has the bundle ID of Signer, and iOS doesn't let it replace Signer with this certificate. It needs \(way)."
+                            ? "This replaces Signer and gets your certificates. Only continue if it's an update of Signer. Other apps need \(way)."
+                            : "Signer has this bundle ID already, and this certificate can't replace it. Use \(way)."
                     )
                 } icon: {
                     Image(systemName: "exclamationmark.shield").foregroundStyle(isReplacement ? .red : .orange)
                 }
             } else if let team = installedTeam, team != entry.profile.teamID {
                 Label {
-                    Text("The copy on this device is from another developer. Delete it first, or change the bundle ID.")
+                    Text("Installed with another certificate. Delete it first, or change the bundle ID.")
                 } icon: {
                     Image(systemName: "person.2").foregroundStyle(.orange)
                 }
             }
             if let minimum = app.summary.minimumOS, isNewer(minimum) {
                 Label {
-                    Text("This app needs iOS \(minimum). You have iOS \(UIDevice.current.systemVersion).")
+                    Text("Needs iOS \(minimum). You have \(UIDevice.current.systemVersion).")
                 } icon: {
                     Image(systemName: "iphone.slash").foregroundStyle(.orange)
                 }
-            }
-        } footer: {
-            if !lost.isEmpty {
-                Text("“\(entry.name)” doesn't allow them. The rest of the app usually works.")
-            } else if !preview.isKnown {
-                Text(
-                    "This IPA isn't signed, so nobody can say what the app needs. It gets everything the certificate allows."
-                )
             }
         }
     }
@@ -202,14 +234,10 @@ private struct SignForm: View {
                     TextField(app.summary.version, text: $wishes.version.orEmpty).multilineTextAlignment(.trailing)
                         .keyboardType(.numbersAndPunctuation)
                 }
-                if let entry, !entry.profile.isWildcard {
-                    LabeledContent("Bundle ID", value: entry.profile.bundleIDPattern)
-                } else {
-                    LabeledContent("Bundle ID") {
-                        TextField(changes.bundleID ?? app.summary.bundleID, text: $wishes.bundleID.orEmpty)
-                            .multilineTextAlignment(.trailing).foregroundStyle(isValid ? Color.primary : .red)
-                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    }
+                LabeledContent("Bundle ID") {
+                    TextField(changes.bundleID ?? app.summary.bundleID, text: $wishes.bundleID.orEmpty)
+                        .multilineTextAlignment(.trailing).foregroundStyle(isValid ? Color.primary : .red)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
                 if !app.summary.extensions.isEmpty {
                     Toggle("Remove Extensions", isOn: forced(\.removesExtensions, changes))
@@ -223,34 +251,43 @@ private struct SignForm: View {
                     model.change(app.id) { $0.hasFixes = isOn }
                 }) {
                     Text("Launch Fixes")
-                    Text("Keeps the app from closing over things that the certificate doesn't allow")
+                    Text("Stops crashes from missing permissions")
                 }
             }
         } footer: {
             if !isValid {
-                Text("A bundle ID has letters, digits, hyphens and dots, like com.example.app.").foregroundStyle(.red)
-            } else if let entry, changes != wishes {
-                Text(consequence(of: entry.profile, changes))
-            } else if showsOptions {
-                Text("With another bundle ID, the app gets installed next to the one you have.")
+                Text("Use letters, digits, hyphens and dots, like com.example.app.").foregroundStyle(.red)
+            } else {
+                let notes = [
+                    entry.flatMap { consequence(of: $0.profile, changes) },
+                    entry.flatMap { limits(of: $0.profile, changes) },
+                    showsOptions ? "Another bundle ID installs a second copy." : nil,
+                ]
+                Text(notes.compactMap(\.self).joined(separator: "\n\n"))
             }
         }
     }
 
-    /// What a profile that does not cover all of it makes of the wishes.
-    private func consequence(of profile: ProvisioningProfile, _ changes: AppChanges) -> String {
-        let isOne = app.summary.extensions.count == 1, extensions = isOne ? "the extension" : "the extensions"
-        var parts: [String] = []
-        if changes.bundleID != wishes.bundleID { parts.append("the app gets the ID \(changes.bundleID ?? "")") }
-        switch (
-            changes.removesExtensions && !wishes.removesExtensions, changes.removesWatchApp && !wishes.removesWatchApp
-        ) {
-        case (true, true): parts.append("\(extensions) and the watch app have to go")
-        case (true, false): parts.append("\(extensions) \(isOne ? "has" : "have") to go")
-        case (false, true): parts.append("the watch app has to go")
-        case (false, false): break
-        }
-        return "This certificate only covers \(profile.bundleIDPattern), so \(parts.joined(separator: ", and "))."
+    /// Some parts of iOS go by the app ID in the signature and do not know the app when that is not its bundle ID.
+    private func limits(of profile: ProvisioningProfile, _ changes: AppChanges) -> String? {
+        guard showsOptions, profile.isForOneApp, !model.isTaken(profile),
+              !profile.covers(changes.bundleID ?? app.summary.bundleID) else { return nil }
+        return "If opening files or background downloads break, use \(profile.bundleIDPattern). Only one app can have it."
+    }
+
+    /// What a profile that is not for all of it makes of the wishes.
+    private func consequence(of _: ProvisioningProfile, _ changes: AppChanges) -> String? {
+        let removed = [
+            changes.removesExtensions && !wishes.removesExtensions
+                ? app.summary.extensions.count == 1 ? "extension" : "extensions" : nil,
+            changes.removesWatchApp && !wishes.removesWatchApp ? "watch app" : nil,
+            changes.removesClips == true && !changes.removesExtensions ? "app clip" : nil,
+        ].compactMap(\.self)
+        let effects = [
+            changes.bundleID == wishes.bundleID ? nil : "changes the bundle ID to \(changes.bundleID ?? "")",
+            removed.isEmpty ? nil : "removes the \(removed.formatted())",
+        ].compactMap(\.self)
+        return effects.isEmpty ? nil : "This certificate \(effects.formatted())."
     }
 
     /// Shows what is going to happen, and changes what is wanted.

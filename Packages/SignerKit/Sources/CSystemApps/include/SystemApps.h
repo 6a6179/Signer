@@ -11,7 +11,12 @@ FOUNDATION_EXPORT NSProgress *_Nullable SystemAppsInstallProgress(NSString *bund
 
 /// What LaunchServices knows about an installed app: "installed" (NSNumber), "version", "build", "team", "path"
 /// (NSString) and "registered" (NSDate). Keys it does not reveal are left out. Nil when the app is unknown.
+///
+/// On a device, a sandboxed app only learns about itself. About all others iOS says "not installed" and nothing else.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *_Nullable SystemAppsRecord(NSString *bundleID);
+
+/// Whether some app on this device declares a type of file with this identifier. iOS tells that to everybody.
+FOUNDATION_EXPORT BOOL SystemAppsDeclareType(NSString *identifier);
 
 /// Opens an installed app. False when it could not even be asked.
 FOUNDATION_EXPORT BOOL SystemAppsOpen(NSString *bundleID);

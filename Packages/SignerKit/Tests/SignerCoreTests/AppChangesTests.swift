@@ -295,7 +295,59 @@ struct EntitlementPlanTests {
         // Some signers leave the star in the identifier as well, and it is a group like any other.
         let wild = InstalledCopy(bundleID: "cat.signer", identifier: "TEAM123456.*")
         #expect(try !plan(request, signer: wild).keychainGroups.contains("TEAM123456.*"))
-        #expect(try plan(request).keychainGroups.contains("TEAM123456.*"))
+    }
+
+    /// In a signature, the star is no pattern but the name of one group, and whoever else copies it is in there too.
+    @Test func asksForNoGroupWithAStar() throws {
+        let old = ["TEAM123456.*", "OLDTEAM123.*", "TEAM123456.shared"]
+        let plan = try plan(["keychain-access-groups": .array(old.map(PropertyList.string))])
+        #expect(plan.keychainGroups == ["TEAM123456.me.new", "TEAM123456.shared"])
+        #expect(try EntitlementPlan(
+            requested: nil, profile: TestApp.profile(["application-identifier": "TEAM123456.com.fixed"]), bundleID: "*",
+            mainBundleID: "*"
+        ).keychainGroups == [])
+        // Nothing in the app is named like that, so there is nothing to fix.
+        #expect(plan.oldKeychainPrefixes == [])
+    }
+
+    /// With a profile for one app, everything has the identifier that is in it, and nobody else's keychain group.
+    @Test func sharesTheIdentifierOfAProfileForOneApp() throws {
+        let one = ["application-identifier": "TEAM123456.com.fixed"]
+        for bundleID in ["me.new", "me.new.widget"] {
+            let plan = try plan(nil, one, bundleID: bundleID)
+            #expect(plan.identifier == "TEAM123456.com.fixed")
+            #expect(plan.keychainGroups == ["TEAM123456.me.new"])
+        }
+        // A signer that is one of them keeps its own group for itself, and its next version gets the same again.
+        let request = ["keychain-access-groups": PropertyList.array([
+            .string("TEAM123456.cat.signer"), .string("OLDTEAM123.cat.signer"), .string("TEAM123456.com.fixed"),
+        ])]
+        let signer = InstalledCopy(
+            bundleID: "cat.signer", identifier: "TEAM123456.com.fixed", keychainGroups: ["TEAM123456.cat.signer"]
+        )
+        #expect(try plan(request, one, signer: signer).keychainGroups == ["TEAM123456.me.new", "TEAM123456.com.fixed"])
+        let itself = InstalledCopy(bundleID: "me.new", identifier: signer.identifier, keychainGroups: ["TEAM123456.me.new"])
+        let next = try plan(nil, one, signer: itself)
+        #expect(next.identifier == itself.identifier && next.keychainGroups == itself.keychainGroups)
+    }
+
+    @Test func knowsWhatIsItsOwn() {
+        func copy(_ identifier: String, _ groups: [String] = []) -> InstalledCopy {
+            InstalledCopy(bundleID: "cat.signer", identifier: identifier, keychainGroups: groups)
+        }
+        let own = "TEAM123456.cat.signer", shared = "TEAM123456.com.fixed", star = "TEAM123456.*"
+        #expect(copy(own).hasOwnIdentifier && !copy(shared).hasOwnIdentifier && !copy(star).hasOwnIdentifier)
+        #expect(copy(own).ownGroups == [own] && copy(own).keyGroup == own)
+        #expect(copy(shared, [own]).ownGroups == [own] && copy(shared, [own]).keyGroup == own)
+        // As Feather signs it.
+        #expect(copy(shared, [star, "com.apple.token"]).ownGroups == [star])
+        #expect(copy(shared, [star, "com.apple.token"]).keyGroup == shared)
+        #expect(copy(star, [star]).ownGroups == [star] && copy(star, [star]).keyGroup == star)
+        #expect(copy(shared, [shared]).ownGroups == [])
+        for name in ["cat.Signer", "CAT.SIGNER", "cat.\u{17F}igner", "c\u{E1}t.signer", "cat.\u{FF53}igner"] {
+            #expect(copy(shared).isImitated(by: name))
+        }
+        for name in ["cat.signer", "cat.signer2", "cat.signe", ""] { #expect(!copy(shared).isImitated(by: name)) }
     }
 
     /// iOS refuses a new version that is called anything else, and without its groups it does not find its keys.

@@ -4,23 +4,28 @@ import SwiftUI
 
 struct RepoView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     let id: UUID
-    @State private var search = ""
-    @State private var isRemoving = false
 
-    private var entry: RepoEntry? { model.repos.first { $0.id == id } }
+    var body: some View {
+        WhileThere(model.repos.first { $0.id == id }) { RepoContents(entry: $0) }
+    }
+}
+
+private struct RepoContents: View {
+    @Environment(AppModel.self) private var model
+    let entry: RepoEntry
+    @State private var search = ""
 
     var body: some View {
         List {
-            if let entry, let repo = entry.repo {
+            if let repo = entry.repo {
                 Section {
                     if search.isEmpty, let about = repo.about ?? repo.subtitle {
-                        Text(about).foregroundStyle(.secondary)
+                        Text(about).font(.subheadline).foregroundStyle(.secondary).listRowSeparator(.hidden)
                     }
                     ForEach(repo.apps(matching: search)) { RepoAppRow(entry: entry, app: $0) }
                     if search.isEmpty, repo.skipped > 0 {
-                        Text("\(repo.skipped.of("entry", "entries")) of this repo can't be read.")
+                        Text("\(repo.skipped.of("entry", "entries")) couldn't be read.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -29,45 +34,32 @@ struct RepoView: View {
         }
         .listStyle(.plain)
         .overlay {
-            if let entry, entry.repo == nil {
-                if let failure = entry.failure {
-                    ContentUnavailableView {
-                        Label(failure.title, systemImage: "wifi.exclamationmark")
-                    } description: {
-                        Text(failure.details ?? "")
-                    } actions: {
-                        Button("Try Again") { Task { await model.refreshRepos() } }.buttonStyle(.glass)
-                    }
-                } else {
-                    ProgressView()
+            if let repo = entry.repo {
+                if !search.isEmpty, repo.apps(matching: search).isEmpty { ContentUnavailableView.search(text: search) }
+            } else if let failure = entry.failure {
+                ContentUnavailableView {
+                    Label(failure.title, systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(failure.details ?? "")
+                } actions: {
+                    Button("Try Again") { Task { await model.refreshRepos() } }.buttonStyle(.glass)
                 }
-            } else if let repo = entry?.repo, !search.isEmpty, repo.apps(matching: search).isEmpty {
-                ContentUnavailableView.search(text: search)
+            } else {
+                ProgressView()
             }
         }
-        .navigationTitle(entry?.name ?? "")
+        .navigationTitle(entry.name)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Search this repo")
         .refreshable { await model.refreshRepos() }
         .toolbar {
-            if let entry {
-                Menu("More", systemImage: "ellipsis") {
-                    if let website = entry.repo?.website { Link(destination: website) { Label(
-                        "Website",
-                        systemImage: "safari"
-                    ) } }
-                    ShareLink("Share Repo", item: entry.saved.address)
-                    Button("Remove Repo", systemImage: "trash", role: .destructive) { isRemoving = true }
+            Menu("More", systemImage: "ellipsis") {
+                if let website = entry.repo?.website {
+                    Link(destination: website) { Label("Website", systemImage: "safari") }
                 }
+                ShareLink("Share Repo", item: entry.saved.address)
+                Button("Remove Repo", systemImage: "trash", role: .destructive) { model.sheet = .removeRepo(entry.id) }
             }
-        }
-        .confirmationDialog("Remove \(entry?.name ?? "this repo")?", isPresented: $isRemoving, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) {
-                dismiss()
-                if let entry { model.remove(entry) }
-            }
-        } message: {
-            Text("Apps you got from it stay, and get no more updates.")
         }
     }
 }

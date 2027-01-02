@@ -57,10 +57,7 @@ struct OfferButton: View {
                 case let .title(title):
                     word(Text(title)).foregroundStyle(isProminent ? AnyShapeStyle(.white) : AnyShapeStyle(.tint))
                 case let .validity(validity, _):
-                    // On white, the colors of the system are too light for letters.
-                    word(Text(validity.text)).foregroundStyle(
-                        colorScheme == .dark ? validity.color : validity.color.mix(with: .black, by: 0.3)
-                    )
+                    word(Text(validity.text)).foregroundStyle(validity.color.forText(in: colorScheme))
                 case let .progress(progress, _, stops):
                     ProgressRing(progress: progress, canStop: stops).transition(Self.inTurn)
                 }
@@ -133,6 +130,11 @@ enum Validity: Equatable {
         guard case let .days(days) = self, days >= 4 else { return .red }
         return days < 14 ? .orange : .green
     }
+}
+
+extension Color {
+    /// On white, the colors of the system are too light for letters.
+    func forText(in scheme: ColorScheme) -> Color { scheme == .dark ? self : mix(with: .black, by: 0.3) }
 }
 
 /// How far something is, small enough for the end of a row.

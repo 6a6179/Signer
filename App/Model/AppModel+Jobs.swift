@@ -125,7 +125,7 @@ extension AppModel {
         let size = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         current.signed = LibraryApp.Signed(
             date: .now, bundleID: result.bundleID, name: result.name, version: result.version, certificate: entry.id,
-            expires: entry.expires, size: Int64(size), tweaks: tweaks
+            expires: entry.expires, size: Int64(size), tweaks: tweaks, tag: result.tag
         )
         save(current)
     }
@@ -174,7 +174,9 @@ extension AppModel {
             let route = job.route
             let attempt = Task {
                 try await latest { report in
-                    try await installer.install(file, as: item, by: route, report: report)
+                    try await installer.install(file, as: item, tag: signed.tag, by: route) { text in
+                        Task { @MainActor in job.note(text) }
+                    } report: { report($0) }
                 } update: { (step: Installer.Step) in
                     job.step = .installing(step)
                     if step == .installing, isItself { Task { await makeWay(for: job, keepAlive) } }

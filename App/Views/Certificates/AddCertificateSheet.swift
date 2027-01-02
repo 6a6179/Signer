@@ -4,6 +4,7 @@ import SwiftUI
 struct AddCertificateSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    var whenAdded: (UUID) -> Void = { _ in }
     @State private var isChoosing = false
     @State private var password = ""
     @State private var isWorking = false
@@ -21,22 +22,17 @@ struct AddCertificateSheet: View {
                         isThere: model.draft.profile != nil,
                         detail: model.draft.profile?.name
                     )
-                    Button(isComplete ? "Choose Others…" : "Choose Files…") { isChoosing = true }
                 } footer: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        // Next to the password when there is a field for it, because most of the time that is what is wrong.
-                        if model.draft.file == nil { problemText }
-                        Text("You get both from whoever made the certificate. Choose them together or one after the other.")
-                    }
+                    // Next to the password when there is a field for it, because most of the time that is what is wrong.
+                    if model.draft.file == nil { problemText }
                 }
                 if model.draft.file != nil {
                     Section {
                         SecureField("Password", text: $password).focused($isTyping).submitLabel(.done).onSubmit(add)
+                            // It is emptied after a wrong one, and that should still say so.
+                            .onChange(of: password) { if !password.isEmpty { problem = nil } }
                     } footer: {
-                        VStack(alignment: .leading, spacing: 8) {
-                            problemText
-                            Text("The key and the password stay in the keychain of this device.")
-                        }
+                        problemText
                     }
                 }
             }
@@ -44,11 +40,15 @@ struct AddCertificateSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } } }
             .bottomBar {
-                MainButton(title: "Add") { add() }.disabled(!isComplete || isWorking)
+                if isComplete {
+                    MainButton(title: "Add") { add() }.disabled(isWorking)
+                } else {
+                    MainButton(title: "Choose Files") { isChoosing = true }
+                }
             }
         }
-        .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-            guard case let .success(urls) = result else { return }
+        .smallForm(height: model.draft.file == nil ? 340 : 420)
+        .filePicker(isPresented: $isChoosing, types: [.data], allowsMany: true) { urls in
             problem = nil
             Task {
                 for url in urls {
@@ -66,18 +66,21 @@ struct AddCertificateSheet: View {
 
     @ViewBuilder
     private var problemText: some View {
-        if let problem { Text("\(problem.title). \(problem.details ?? "")").foregroundStyle(.red) }
+        if let problem { Text(problem.sentences).foregroundStyle(.red) }
     }
 
     private var isComplete: Bool { model.draft.file != nil && model.draft.profile != nil }
 
     private func part(_ title: LocalizedStringKey, _ ending: String, isThere: Bool, detail: String?) -> some View {
-        HStack {
-            Image(systemName: isThere ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(isThere ? Color.green : .secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail ?? ending).font(.subheadline).foregroundStyle(.secondary)
+        // One button for both files. They are next to each other most of the time, and the picker takes several.
+        Button { isChoosing = true } label: {
+            HStack(spacing: 12) {
+                Image(systemName: isThere ? "checkmark.circle.fill" : "doc.badge.plus").font(.title3).frame(minWidth: 28)
+                    .foregroundStyle(isThere ? AnyShapeStyle(.green) : AnyShapeStyle(.tint))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(Color.primary)
+                    Text(detail ?? ending).font(.subheadline).foregroundStyle(Color.secondary)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -91,7 +94,7 @@ struct AddCertificateSheet: View {
         Task {
             defer { isWorking = false }
             do {
-                try await model.addCertificate(password: password)
+                if let id = try await model.addCertificate(password: password) { whenAdded(id) }
                 dismiss()
             } catch {
                 problem = Failure(error)

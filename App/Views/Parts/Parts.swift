@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// A row with an icon, two lines of text and something at the end. With very large text the end moves below.
-struct IconRow<Trailing: View>: View {
-    let icon: URL?
+struct IconRow<Icon: View, Trailing: View>: View {
+    @ViewBuilder let icon: Icon
     let title: String
     /// Stands behind the title, smaller.
     var version: String?
@@ -18,7 +18,7 @@ struct IconRow<Trailing: View>: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 8))
         layout {
             HStack(spacing: 12) {
-                AppIcon(url: icon)
+                icon
                 VStack(alignment: .leading, spacing: 3) {
                     heading.font(.headline).lineLimit(isLarge ? nil : 2)
                     subtitle.font(.subheadline).foregroundStyle(.secondary).lineLimit(isLarge ? nil : lines)
@@ -42,6 +42,44 @@ struct IconRow<Trailing: View>: View {
     private var heading: Text {
         guard let version else { return Text(title) }
         return Text("\(Text(title)) \(Text(version).font(.subheadline).foregroundStyle(.secondary))")
+    }
+}
+
+extension IconRow where Icon == AppIcon {
+    init(
+        icon: URL?, title: String, version: String? = nil, subtitle: Text, lines: Int? = 2,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.init(
+            icon: { AppIcon(url: icon) }, title: title, version: version, subtitle: subtitle, lines: lines,
+            trailing: trailing
+        )
+    }
+}
+
+/// The top of a page about one thing, the way the App Store has it: a large icon, and next to it the name and a button.
+struct PageHeader<Icon: View, Action: View>: View {
+    let title: String
+    let subtitle: String?
+    @ViewBuilder let icon: Icon
+    @ViewBuilder let action: Action
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+        layout {
+            icon
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.title2.bold())
+                if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+                Spacer(minLength: 8)
+                action
+            }
+            .frame(minHeight: AppIcon.large)
+        }
+        .padding(.vertical, 8)
     }
 }
 
@@ -128,6 +166,29 @@ extension View {
         } message: {
             if let details = failure.wrappedValue?.details { Text(details) }
         }
+    }
+}
+
+extension View {
+    /// For a sheet with a field or two and a button. It is only as high as that needs, until there is more to see.
+    func smallForm(height: CGFloat, hasMore: Bool = false) -> some View { modifier(SmallForm(
+        height: height,
+        hasMore: hasMore
+    )) }
+}
+
+private struct SmallForm: ViewModifier {
+    @ScaledMetric private var scale = 1
+    let height: CGFloat
+    let hasMore: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .contentMargins(.top, 8, for: .scrollContent)
+            .scrollBounceBehavior(.basedOnSize)
+            .presentationDetents(hasMore ? [.medium, .large] : [.height(height * scale)])
+            // Without it, sheets that are not at full height are glass, and the fields on that are hard to see.
+            .presentationBackground(Color(.systemGroupedBackground))
     }
 }
 

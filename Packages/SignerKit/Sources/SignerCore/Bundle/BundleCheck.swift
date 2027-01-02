@@ -53,7 +53,7 @@ public enum BundleCheck {
                 note(["its profile is missing"], in: part.path)
             }
             let replaced = part.path.isEmpty && signer?.isReplaced(by: part.bundleID, with: profile) == true ? signer : nil
-            let identifier = replaced?.identifier ?? "\(profile.identifierPrefix).\(part.bundleID)"
+            let identifier = replaced?.identifier ?? profile.identifier(for: part.bundleID)
             note(excess(in: signature?.entitlements ?? [:], of: part, named: identifier, profile), in: part.path)
             let host = names[AppBundle.host(of: part.path, among: programs)] ?? ""
             if !part.path.isEmpty, !part.bundleID.hasPrefix(host + ".") {
@@ -73,7 +73,7 @@ public enum BundleCheck {
         if entitlements[EntitlementPlan.Key.identifier]?.stringValue != identifier {
             problems.append("its entitlements are for another app")
         }
-        if !profile.covers(part.bundleID) { problems.append("the profile does not cover \(part.bundleID)") }
+        if !profile.signs(part.bundleID) { problems.append("the profile does not cover \(part.bundleID)") }
         for (key, value) in entitlements where key != EntitlementPlan.Key.identifier {
             if !isWithin(profile.entitlements[key], value) { problems.append("the profile does not allow \(key)") }
         }

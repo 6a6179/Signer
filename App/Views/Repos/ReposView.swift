@@ -50,7 +50,8 @@ struct ReposView: View {
                     Button("Add Repo", systemImage: "plus") { model.sheet = .addRepo("") }
                 }
             }
-            .searchable(text: $search, prompt: "Search all repos")
+            .searchable($search, prompt: "Search all repos", if: !model.repos.isEmpty)
+            .onChange(of: model.repos.isEmpty) { _, isEmpty in if isEmpty { search = "" } }
             .refreshable { await model.refreshRepos() }
         }
     }
@@ -58,12 +59,8 @@ struct ReposView: View {
     private func found(in entry: RepoEntry) -> [Repo.App] { entry.repo?.apps(matching: search) ?? [] }
 
     private var empty: some View {
-        ContentUnavailableView {
-            Label("No Repos Yet", systemImage: "globe")
-        } description: {
-            Text("A repo is a list of apps that someone keeps up to date. Signer reads the ones made for AltStore.")
-        } actions: {
-            Button("Add a Repo…") { model.sheet = .addRepo("") }.buttonStyle(.glassProminent)
+        EmptyPage("No Repos", symbol: "globe", hint: "Works with AltStore sources.") {
+            WideButton("Add Repo", systemImage: "plus") { model.sheet = .addRepo("") }.buttonStyle(.glassProminent)
         }
     }
 }
@@ -83,10 +80,10 @@ private struct RepoRow: View {
     let entry: RepoEntry
 
     var body: some View {
-        IconRow(icon: entry.repo?.iconURL ?? entry.repo?.apps.first?.iconURL, title: entry.name, subtitle: Text(text)) {
+        IconRow(icon: entry.iconURL, title: entry.name, subtitle: Text(text)) {
             if entry.isRefreshing { ProgressView() }
         }
-        .swipeActions { Button("Remove", systemImage: "trash", role: .destructive) { model.remove(entry) } }
+        .swipeActions { Button("Remove", systemImage: "trash") { model.sheet = .removeRepo(entry.id) }.tint(.red) }
     }
 
     private var text: String {
@@ -94,6 +91,6 @@ private struct RepoRow: View {
             let count = repo.apps.count.of("app", "apps")
             return entry.failure == nil ? count : "\(count) · Couldn't refresh"
         }
-        return entry.failure?.title ?? "Loading"
+        return entry.failure?.title ?? "Loading…"
     }
 }

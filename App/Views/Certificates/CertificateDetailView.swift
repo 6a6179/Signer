@@ -7,47 +7,40 @@ struct CertificateDetailView: View {
     let id: UUID
 
     var body: some View {
-        if let entry = model.certificate(id) {
-            CertificateDetails(entry: entry)
-        } else {
-            ContentUnavailableView("This Certificate Is Gone", systemImage: "seal")
-        }
+        WhileThere(model.certificate(id)) { CertificateDetails(entry: $0) }
     }
 }
 
 private struct CertificateDetails: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     let entry: CertificateEntry
-    @State private var isDeleting = false
     @State private var isChecking = false
 
     var body: some View {
         List {
-            Section {
-                VStack(spacing: 10) {
-                    Image(systemName: entry.symbol).font(.system(size: 56)).foregroundStyle(entry.color)
-                    Text(entry.name).font(.title2.bold()).multilineTextAlignment(.center)
-                    Text(entry.standingText).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .accessibilityElement(children: .combine)
+            PageHeader(title: entry.name, subtitle: entry.kindText) {
+                CertificateIcon(entry: entry, size: AppIcon.large)
+            } action: {
+                Text(entry.standingText).font(.subheadline.bold()).foregroundStyle(entry.color.forText(in: colorScheme))
             }
+            .accessibilityElement(children: .combine)
+            .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
 
             Section {
-                LabeledContent("Apple says") {
+                LabeledContent("Revoked") {
                     if isChecking {
                         ProgressView()
                     } else {
                         switch entry.stored.standing {
-                        case .good: Text("Good")
-                        case .revoked: Text("Revoked").foregroundStyle(.red)
-                        case nil: Text("No answer yet")
+                        case .good: Text("No")
+                        case .revoked: Text("Yes").foregroundStyle(.red)
+                        case nil: Text("Unknown")
                         }
                     }
                 }
-                Button("Ask Again") {
+                Button(entry.stored.checked == nil ? "Check Now" : "Check Again") {
                     isChecking = true
                     Task {
                         await model.check(entry)
@@ -56,17 +49,14 @@ private struct CertificateDetails: View {
                 }
                 .disabled(isChecking || entry.isExpired)
             } footer: {
-                if let checked = entry.stored.checked { Text("Asked \(checked, format: .relative(presentation: .named)).") }
+                if let checked = entry.stored.checked {
+                    Text("Checked \(checked, format: .relative(presentation: .named)).")
+                }
             }
 
-            Section("Details") {
-                LabeledContent("Kind", value: entry.kindText)
-                LabeledContent("Covers", value: entry.scope)
+            Section("Information") {
+                LabeledContent(entry.profile.isForOneApp ? "App ID" : "Covers", value: entry.scope)
                 if let devices = entry.profile.devices { LabeledContent("Devices", value: devices.count.formatted()) }
-                LabeledContent("Profile until") { Text(entry.profile.expires, format: .dateTime.day().month().year()) }
-                LabeledContent("Certificate until") {
-                    Text(entry.certificate.expires, format: .dateTime.day().month().year())
-                }
                 LabeledContent("Team ID", value: entry.profile.teamID)
                 LabeledContent("Profile", value: entry.profile.name)
             }
@@ -79,26 +69,13 @@ private struct CertificateDetails: View {
             }
 
             Section {
-                Button("Delete Certificate", systemImage: "trash", role: .destructive) { isDeleting = true }
-                    .foregroundStyle(.red)
-                    .confirmationDialog(
-                        "Delete this certificate and its key?",
-                        isPresented: $isDeleting,
-                        titleVisibility: .visible
-                    ) {
-                        Button("Delete", role: .destructive) {
-                            dismiss()
-                            model.remove(entry)
-                        }
-                    } message: {
-                        Text(
-                            entry.isUsable
-                                ? "Signed apps keep working. To sign with it again you need the .p12 and its password."
-                                : "Apps signed with it don't open any more. Sign them again with another certificate."
-                        )
-                    }
+                Button("Delete Certificate", systemImage: "trash", role: .destructive) {
+                    model.sheet = .deleteCertificate(entry.id)
+                }
+                .foregroundStyle(.red)
             }
         }
+        .contentMargins(.top, 0, for: .scrollContent)
         .lateNavigationTitle(entry.name)
     }
 }

@@ -62,9 +62,11 @@ do {
                 }
             )
         }
-        let job = try SigningJob(
-            ipa: ipa, changes: AppChanges(bundleID: options["bundle-id"], name: options["name"]),
-            identity: identity, profile: ProvisioningProfile(file: file("profile")), additions: additions
+        let profile = try ProvisioningProfile(file: file("profile"))
+        let summary = try await AppSummary(ipa: ipa, workspace: FileManager.default.temporaryDirectory)
+        let job = SigningJob(
+            ipa: ipa, changes: AppChanges(bundleID: options["bundle-id"], name: options["name"]).fitting(profile, summary),
+            identity: identity, profile: profile, additions: additions
         )
         let result = try await job.run(in: FileManager.default.temporaryDirectory)
         try? FileManager.default.removeItem(at: output)

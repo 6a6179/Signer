@@ -85,6 +85,22 @@ struct RecordFolderTests {
         #expect(try folder.names("notes").count == 1)
     }
 
+    @Test func countsEverythingInARecord() throws {
+        let folder = try Folder(), store = try RecordFolder<Note>(folder("notes")), note = Note(text: "one")
+        try Data(count: 5000).write(to: folder("outside"))
+        try store.add(note) { new in
+            try Data(count: 1000).write(to: new.appending(path: "file"))
+            try FileManager.default.createDirectory(at: new.appending(path: "Tweaks/a"), withIntermediateDirectories: true)
+            try Data(count: 500).write(to: new.appending(path: "Tweaks/a/library"))
+            try FileManager.default.createSymbolicLink(
+                at: new.appending(path: "link"), withDestinationURL: folder("outside")
+            )
+        }
+        let own = try Data(contentsOf: store.file("record.json", of: note.id)).count
+        #expect(store.size(of: note.id) == Int64(1500 + own))
+        #expect(store.size(of: UUID()) == 0)
+    }
+
     /// The app can end at any moment. If there were one without a record, it could end in that one.
     @Test func alwaysHasARecord() throws {
         let folder = try Folder(), store = try RecordFolder<Note>(folder("notes")), note = Note(text: "one")
@@ -312,7 +328,7 @@ struct StoredCertificateTests {
         #expect(store.load().records == [stored])
         #expect(stored.authorities.count == 2)
         #expect(try secrets.secret(for: stored.id)?.identity(for: profile).certificate.encoded == stored.certificate)
-        // The key and the password are in the keychain and nowhere else.
+        // The key and the password are in the store for secrets and nowhere else.
         let written = try Data(contentsOf: store.file("record.json", of: stored.id))
         #expect(written.range(of: Data("secret".utf8)) == nil)
         #expect(written.range(of: Data(secret.file.base64EncodedString().prefix(60).utf8)) == nil)

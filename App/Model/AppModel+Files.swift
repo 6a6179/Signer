@@ -28,8 +28,7 @@ extension AppModel {
     }
 
     private func take(_ url: URL) async throws {
-        let copy = try await IncomingFile.copy(url, into: workspace.appending(path: "Inbox"))
-        if Self.isHandedOver(url) { try? FileManager.default.removeItem(at: url) }
+        let copy = try await receive(url)
         defer { try? FileManager.default.removeItem(at: copy) }
 
         switch IncomingFile(copy) {
@@ -50,13 +49,38 @@ extension AppModel {
         }
     }
 
+    /// Makes a copy of a file that somebody picked or opened, in a folder of ours. If iOS has made one already, that goes,
+    /// even when this does not work, because it can be a key.
+    func receive(_ url: URL) async throws -> URL {
+        defer { if Self.isHandedOver(url) { try? FileManager.default.removeItem(at: url) } }
+        return try await IncomingFile.copy(url, into: workspace.appending(path: "Inbox"))
+    }
+
     /// Whether a file is a copy that iOS made for Signer alone, in one of the two folders it has for that. Nobody else
     /// ever deletes those.
-    private static func isHandedOver(_ url: URL) -> Bool {
+    nonisolated static func isHandedOver(_ url: URL) -> Bool {
         let folder = url.deletingLastPathComponent().resolvingSymlinksInPath().path
-        let temporary = URL.temporaryDirectory.resolvingSymlinksInPath()
-        return folder == URL.documentsDirectory.appending(path: "Inbox").resolvingSymlinksInPath().path
-            || folder == temporary.appending(path: "\(Bundle.main.bundleIdentifier ?? "")-Inbox").path
+        return inboxes.contains { $0.resolvingSymlinksInPath().path == folder }
+    }
+
+    private nonisolated static var inboxes: [URL] {
+        [
+            .documentsDirectory.appending(path: "Inbox"),
+            .temporaryDirectory.appending(path: "\(Bundle.main.bundleIdentifier ?? "")-Inbox"),
+        ]
+    }
+
+    /// Deletes what is left in there from when Signer ended too early. Something new can be what it was just opened for.
+    static func clearInboxes() {
+        for folder in inboxes {
+            let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            for file in files ?? [] {
+                // When it got here. The other dates are those of the original.
+                let values = try? file.resourceValues(forKeys: [.attributeModificationDateKey])
+                guard let date = values?.attributeModificationDate, date < .now - 600 else { continue }
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 
     // MARK: - Apps
@@ -93,6 +117,9 @@ extension AppModel {
         return appStore.file(LibraryApp.iconName, of: app.id).appending(queryItems: [date])
     }
 
+    /// Everything that there is of an app, with its signed copy and its tweaks.
+    func size(of app: LibraryApp) -> Int64 { appStore.size(of: app.id) }
+
     func original(of app: LibraryApp) -> URL { appStore.file(LibraryApp.originalName, of: app.id) }
     func signedCopy(of app: LibraryApp) -> URL { appStore.file(LibraryApp.signedName, of: app.id) }
 
@@ -100,7 +127,7 @@ extension AppModel {
 
     /// Takes a file somebody chose for a new certificate.
     func addToDraft(_ url: URL) async throws {
-        let copy = try await IncomingFile.copy(url, into: workspace.appending(path: "Inbox"))
+        let copy = try await receive(url)
         defer { try? FileManager.default.removeItem(at: copy) }
         try addToDraft(IncomingFile(copy), named: url)
     }
@@ -116,14 +143,16 @@ extension AppModel {
         }
     }
 
-    func addCertificate(password: String) async throws {
-        guard let file = draft.file, let profile = draft.profile else { return }
+    /// Nil when there was nothing to add.
+    func addCertificate(password: String) async throws -> UUID? {
+        guard let file = draft.file, let profile = draft.profile else { return nil }
         let secret = CertificateSecret(file: file, password: password)
         let stored = try await Self.add(secret, profile, to: certificateStore, secrets)
-        guard let entry = CertificateEntry(stored) else { return }
+        guard let entry = CertificateEntry(stored) else { return nil }
         certificates.insert(entry, at: 0)
         // Nobody has to wait for Apple's answer.
         Task { await check(entry) }
+        return entry.id
     }
 
     /// Taking the file apart is slow on purpose, so that passwords cannot be guessed quickly.

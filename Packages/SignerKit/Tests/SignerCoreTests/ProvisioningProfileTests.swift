@@ -84,6 +84,7 @@ struct ProvisioningProfileTests {
         let entitlements: [String: Any] = ["application-identifier": identifier]
         let profile = try ProvisioningProfile(file: Encoder.message(Encoder.profile(["Entitlements": entitlements])))
         #expect(profile.covers(bundleID) == covered)
+        #expect(profile.signs(bundleID) == (covered || !identifier.hasSuffix("*")))
     }
 
     @Test func refusesWhatIsNotAProfile() throws {
